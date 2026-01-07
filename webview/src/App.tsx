@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import MarkdownBlock from './components/MarkdownBlock';
+import CollapsibleTextBlock from './components/CollapsibleTextBlock';
 import HistoryView from './components/history/HistoryView';
 import SettingsView from './components/settings';
+import { BlinkingLogo } from './components/BlinkingLogo';
+import { AnimatedText } from './components/AnimatedText';
+import type { SettingsTab } from './components/settings/SettingsSidebar';
 import ConfirmDialog from './components/ConfirmDialog';
 import PermissionDialog, { type PermissionRequest } from './components/PermissionDialog';
+import AskUserQuestionDialog, { type AskUserQuestionRequest } from './components/AskUserQuestionDialog';
 import { ChatInputBox } from './components/ChatInputBox';
 import { CLAUDE_MODELS, CODEX_MODELS } from './components/ChatInputBox/types';
-import type { Attachment, PermissionMode } from './components/ChatInputBox/types';
+import type { Attachment, PermissionMode, SelectedAgent } from './components/ChatInputBox/types';
 import { setupSlashCommandsCallback, resetSlashCommandsState, resetFileReferenceState } from './components/ChatInputBox/providers';
 import {
   BashToolBlock,
@@ -18,7 +23,6 @@ import {
   TodoListBlock,
 } from './components/toolBlocks';
 import { BackIcon } from './components/Icons';
-import { Claude, OpenAI } from '@lobehub/icons';
 import { ToastContainer, type ToastMessage } from './components/Toast';
 import WaitingIndicator from './components/WaitingIndicator';
 import { ScrollControl } from './components/ScrollControl';
@@ -71,26 +75,42 @@ const App = () => {
   const [isThinking, setIsThinking] = useState(false);
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
   const [currentView, setCurrentView] = useState<ViewMode>('chat');
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab | undefined>(undefined);
   const [historyData, setHistoryData] = useState<HistoryData | null>(null);
   const [showNewSessionConfirm, setShowNewSessionConfirm] = useState(false);
   const [showInterruptConfirm, setShowInterruptConfirm] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
+  // 标志位：是否抑制下一次 updateStatus 触发的 toast（用于删除当前会话后自动创建新会话的场景）
+  const suppressNextStatusToastRef = useRef(false);
 
   // 权限弹窗状态
   const [permissionDialogOpen, setPermissionDialogOpen] = useState(false);
   const [currentPermissionRequest, setCurrentPermissionRequest] = useState<PermissionRequest | null>(null);
+  const permissionDialogOpenRef = useRef(false);
+  const currentPermissionRequestRef = useRef<PermissionRequest | null>(null);
+  const pendingPermissionRequestsRef = useRef<PermissionRequest[]>([]);
+
+  // AskUserQuestion 弹窗状态
+  const [askUserQuestionDialogOpen, setAskUserQuestionDialogOpen] = useState(false);
+  const [currentAskUserQuestionRequest, setCurrentAskUserQuestionRequest] = useState<AskUserQuestionRequest | null>(null);
+  const askUserQuestionDialogOpenRef = useRef(false);
+  const currentAskUserQuestionRequestRef = useRef<AskUserQuestionRequest | null>(null);
+  const pendingAskUserQuestionRequestsRef = useRef<AskUserQuestionRequest[]>([]);
 
   // ChatInputBox 相关状态
   const [currentProvider, setCurrentProvider] = useState('claude');
   const [selectedClaudeModel, setSelectedClaudeModel] = useState(CLAUDE_MODELS[0].id);
   const [selectedCodexModel, setSelectedCodexModel] = useState(CODEX_MODELS[0].id);
-  const [permissionMode, setPermissionMode] = useState<PermissionMode>('default');
+  const [claudePermissionMode, setClaudePermissionMode] = useState<PermissionMode>('bypassPermissions');
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>('bypassPermissions');
   const [usagePercentage, setUsagePercentage] = useState(0);
   const [usageUsedTokens, setUsageUsedTokens] = useState<number | undefined>(undefined);
   const [usageMaxTokens, setUsageMaxTokens] = useState<number | undefined>(undefined);
   const [, setProviderConfigVersion] = useState(0);
   const [activeProviderConfig, setActiveProviderConfig] = useState<ProviderConfig | null>(null);
   const [claudeSettingsAlwaysThinkingEnabled, setClaudeSettingsAlwaysThinkingEnabled] = useState(true);
+  const [selectedAgent, setSelectedAgent] = useState<SelectedAgent | null>(null);
 
   // 使用 useRef 存储最新的 provider 值，避免回调中的闭包问题
   const currentProviderRef = useRef(currentProvider);
@@ -108,6 +128,48 @@ const App = () => {
   const inputAreaRef = useRef<HTMLDivElement | null>(null);
   // 追踪用户是否在底部（用于判断是否需要自动滚动）
   const isUserAtBottomRef = useRef(true);
+
+  useEffect(() => {
+    permissionDialogOpenRef.current = permissionDialogOpen;
+    currentPermissionRequestRef.current = currentPermissionRequest;
+  }, [permissionDialogOpen, currentPermissionRequest]);
+
+  useEffect(() => {
+    askUserQuestionDialogOpenRef.current = askUserQuestionDialogOpen;
+    currentAskUserQuestionRequestRef.current = currentAskUserQuestionRequest;
+  }, [askUserQuestionDialogOpen, currentAskUserQuestionRequest]);
+
+  const openPermissionDialog = (request: PermissionRequest) => {
+    currentPermissionRequestRef.current = request;
+    permissionDialogOpenRef.current = true;
+    setCurrentPermissionRequest(request);
+    setPermissionDialogOpen(true);
+  };
+
+  const openAskUserQuestionDialog = (request: AskUserQuestionRequest) => {
+    currentAskUserQuestionRequestRef.current = request;
+    askUserQuestionDialogOpenRef.current = true;
+    setCurrentAskUserQuestionRequest(request);
+    setAskUserQuestionDialogOpen(true);
+  };
+
+  useEffect(() => {
+    if (permissionDialogOpen) return;
+    if (currentPermissionRequest) return;
+    const next = pendingPermissionRequestsRef.current.shift();
+    if (next) {
+      openPermissionDialog(next);
+    }
+  }, [permissionDialogOpen, currentPermissionRequest]);
+
+  useEffect(() => {
+    if (askUserQuestionDialogOpen) return;
+    if (currentAskUserQuestionRequest) return;
+    const next = pendingAskUserQuestionRequestsRef.current.shift();
+    if (next) {
+      openAskUserQuestionDialog(next);
+    }
+  }, [askUserQuestionDialogOpen, currentAskUserQuestionRequest]);
 
   const syncActiveProviderModelMapping = (provider?: ProviderConfig | null) => {
     if (typeof window === 'undefined' || !window.localStorage) return;
@@ -168,6 +230,7 @@ const App = () => {
       let restoredProvider = 'claude';
       let restoredClaudeModel = CLAUDE_MODELS[0].id;
       let restoredCodexModel = CODEX_MODELS[0].id;
+      let initialPermissionMode: PermissionMode = 'bypassPermissions';
 
       if (saved) {
         const state = JSON.parse(saved);
@@ -176,6 +239,9 @@ const App = () => {
         if (['claude', 'codex'].includes(state.provider)) {
           restoredProvider = state.provider;
           setCurrentProvider(state.provider);
+          if (state.provider === 'codex') {
+            initialPermissionMode = 'bypassPermissions';
+          }
         }
 
         // 验证并恢复 Claude 模型
@@ -191,6 +257,8 @@ const App = () => {
         }
       }
 
+      setPermissionMode(initialPermissionMode);
+
       // 初始化时同步模型状态到后端，确保前后端一致
       let syncRetryCount = 0;
       const MAX_SYNC_RETRIES = 30; // 最多重试30次（3秒）
@@ -202,6 +270,7 @@ const App = () => {
           // 再同步对应的模型
           const modelToSync = restoredProvider === 'codex' ? restoredCodexModel : restoredClaudeModel;
           sendBridgeMessage('set_model', modelToSync);
+          sendBridgeMessage('set_mode', initialPermissionMode);
           console.log('[Frontend] Synced model state to backend:', { provider: restoredProvider, model: modelToSync });
         } else {
           // 如果 sendToJava 还没准备好，稍后重试
@@ -233,6 +302,53 @@ const App = () => {
     }
   }, [currentProvider, selectedClaudeModel, selectedCodexModel]);
 
+  // 加载选中的智能体
+  useEffect(() => {
+    let retryCount = 0;
+    const MAX_RETRIES = 10; // 减少到10次，总共1秒
+    let timeoutId: number | undefined;
+
+    const loadSelectedAgent = () => {
+      if (window.sendToJava) {
+        sendBridgeMessage('get_selected_agent');
+        console.log('[Frontend] Requested selected agent');
+      } else {
+        retryCount++;
+        if (retryCount < MAX_RETRIES) {
+          timeoutId = window.setTimeout(loadSelectedAgent, 100);
+        } else {
+          console.warn('[Frontend] Failed to load selected agent: bridge not available after', MAX_RETRIES, 'retries');
+          // 即使加载失败，也不影响其他功能的使用
+        }
+      }
+    };
+
+    timeoutId = window.setTimeout(loadSelectedAgent, 200); // 减少初始延迟到200ms
+
+    return () => {
+      if (timeoutId !== undefined) {
+        clearTimeout(timeoutId);
+      }
+    };
+  }, []);
+
+  // 检查当前会话是否还存在（防止显示已删除的会话）
+  useEffect(() => {
+    if (currentView === 'chat' && historyData?.sessions) {
+      // 只有当 currentSessionId 存在且在历史记录中找不到时才清空
+      // 注意：currentSessionId 为 null 表示新会话，这是合法的，不应该清空
+      if (messages.length > 0 && currentSessionId) {
+        if (!historyData.sessions.some(s => s.sessionId === currentSessionId)) {
+          console.log('[App] 当前会话已被删除，清空聊天界面');
+          setMessages([]);
+          setCurrentSessionId(null);
+          setUsagePercentage(0);
+          setUsageUsedTokens(0);
+        }
+      }
+    }
+  }, [currentView, currentSessionId, historyData, messages.length]);
+
   // Toast helper functions
   const addToast = (message: string, type: ToastMessage['type'] = 'info') => {
     // Don't show toast for default status
@@ -254,15 +370,26 @@ const App = () => {
       //   console.log(`[Frontend][${timestamp}][PERF] updateMessages 收到响应，距发送 ${timestamp - sendTime}ms`);
       // }
       try {
+        console.log('[Frontend] updateMessages received, json length:', json?.length);
         const parsed = JSON.parse(json) as ClaudeMessage[];
+        console.log('[Frontend] updateMessages parsed, count:', parsed.length, 'types:', parsed.map(m => m.type).join(','));
+        if (parsed.length > 0) {
+          console.log('[Frontend] First message:', JSON.stringify(parsed[0]).substring(0, 200));
+        }
         setMessages(parsed);
       } catch (error) {
         console.error('[Frontend] Failed to parse messages:', error);
+        console.error('[Frontend] Raw JSON:', json?.substring(0, 500));
       }
     };
 
     window.updateStatus = (text) => {
       setStatus(text);
+      // 检查是否需要抑制 toast（删除当前会话后自动创建新会话的场景）
+      if (suppressNextStatusToastRef.current) {
+        suppressNextStatusToastRef.current = false;
+        return;
+      }
       // Show toast notification for status changes
       addToast(text);
     };
@@ -298,6 +425,11 @@ const App = () => {
     window.clearMessages = () => setMessages([]);
     window.addErrorMessage = (message) =>
       setMessages((prev) => [...prev, { type: 'error', content: message }]);
+
+    // 添加单条历史消息（用于 Codex 会话加载）
+    window.addHistoryMessage = (message: ClaudeMessage) => {
+      setMessages((prev) => [...prev, message]);
+    };
 
     // 注册 toast 回调（后端调用）
     window.addToast = (message, type) => {
@@ -374,18 +506,22 @@ const App = () => {
       }
     };
 
-    window.onModeChanged = (mode) => {
+    const updateMode = (mode?: PermissionMode, providerOverride?: string) => {
+      const activeProvider = providerOverride || currentProviderRef.current;
+      if (activeProvider === 'codex') {
+        setPermissionMode('bypassPermissions');
+        return;
+      }
       if (mode === 'default' || mode === 'plan' || mode === 'acceptEdits' || mode === 'bypassPermissions') {
         setPermissionMode(mode);
+        setClaudePermissionMode(mode);
       }
     };
 
+    window.onModeChanged = (mode) => updateMode(mode as PermissionMode);
+
     // 后端主动推送权限模式（窗口初始化时调用）
-    window.onModeReceived = (mode) => {
-      if (mode === 'default' || mode === 'plan' || mode === 'acceptEdits' || mode === 'bypassPermissions') {
-        setPermissionMode(mode);
-      }
-    };
+    window.onModeReceived = (mode) => updateMode(mode as PermissionMode);
 
     // 后端主动通知模型变化时调用（使用 ref 避免闭包问题）
       window.onModelChanged = (modelId) => {
@@ -480,11 +616,36 @@ const App = () => {
         console.log('[PERM_DEBUG][FRONTEND] Parsed request:', request);
         console.log('[PERM_DEBUG][FRONTEND] channelId:', request.channelId);
         console.log('[PERM_DEBUG][FRONTEND] toolName:', request.toolName);
-        setCurrentPermissionRequest(request);
-        setPermissionDialogOpen(true);
-        console.log('[PERM_DEBUG][FRONTEND] Dialog state set to open');
+        if (permissionDialogOpenRef.current || currentPermissionRequestRef.current) {
+          pendingPermissionRequestsRef.current.push(request);
+          console.log('[PERM_DEBUG][FRONTEND] Dialog busy, queued request. queueSize=', pendingPermissionRequestsRef.current.length);
+        } else {
+          openPermissionDialog(request);
+          console.log('[PERM_DEBUG][FRONTEND] Dialog state set to open');
+        }
       } catch (error) {
         console.error('[PERM_DEBUG][FRONTEND] ERROR: Failed to parse permission request:', error);
+      }
+    };
+
+    // AskUserQuestion 弹窗回调
+    window.showAskUserQuestionDialog = (json) => {
+      console.log('[ASK_USER_QUESTION][FRONTEND] showAskUserQuestionDialog called');
+      console.log('[ASK_USER_QUESTION][FRONTEND] Raw JSON:', json);
+      try {
+        const request = JSON.parse(json) as AskUserQuestionRequest;
+        console.log('[ASK_USER_QUESTION][FRONTEND] Parsed request:', request);
+        console.log('[ASK_USER_QUESTION][FRONTEND] requestId:', request.requestId);
+        console.log('[ASK_USER_QUESTION][FRONTEND] questions count:', request.questions?.length);
+        if (askUserQuestionDialogOpenRef.current || currentAskUserQuestionRequestRef.current) {
+          pendingAskUserQuestionRequestsRef.current.push(request);
+          console.log('[ASK_USER_QUESTION][FRONTEND] Dialog busy, queued request. queueSize=', pendingAskUserQuestionRequestsRef.current.length);
+        } else {
+          openAskUserQuestionDialog(request);
+          console.log('[ASK_USER_QUESTION][FRONTEND] Dialog state set to open');
+        }
+      } catch (error) {
+        console.error('[ASK_USER_QUESTION][FRONTEND] ERROR: Failed to parse request:', error);
       }
     };
 
@@ -526,6 +687,65 @@ const App = () => {
       console.log('[Frontend] clearSelectionInfo called');
       setContextInfo(null);
     };
+
+    // 接收选中的智能体回调
+    window.onSelectedAgentReceived = (json) => {
+      console.log('[Frontend] onSelectedAgentReceived:', json);
+      try {
+        if (!json || json === 'null' || json === '{}') {
+          setSelectedAgent(null);
+          return;
+        }
+        const data = JSON.parse(json);
+        const agentFromNewShape = data?.agent;
+        const agentFromLegacyShape = data;
+
+        const agentData = agentFromNewShape?.id ? agentFromNewShape : (agentFromLegacyShape?.id ? agentFromLegacyShape : null);
+        if (!agentData) {
+          setSelectedAgent(null);
+          return;
+        }
+
+        setSelectedAgent({
+          id: agentData.id,
+          name: agentData.name || '',
+          prompt: agentData.prompt,
+        });
+      } catch (error) {
+        console.error('[Frontend] Failed to parse selected agent:', error);
+        setSelectedAgent(null);
+      }
+    };
+
+    // 智能体选择变更确认回调
+    window.onSelectedAgentChanged = (json) => {
+      console.log('[Frontend] onSelectedAgentChanged:', json);
+      try {
+        if (!json || json === 'null' || json === '{}') {
+          setSelectedAgent(null);
+          return;
+        }
+
+        const data = JSON.parse(json);
+        if (data?.success === false) {
+          return;
+        }
+
+        const agentData = data?.agent;
+        if (!agentData || !agentData.id) {
+          setSelectedAgent(null);
+          return;
+        }
+
+        setSelectedAgent({
+          id: agentData.id,
+          name: agentData.name || '',
+          prompt: agentData.prompt,
+        });
+      } catch (error) {
+        console.error('[Frontend] Failed to parse selected agent changed:', error);
+      }
+    };
   }, []); // 移除 currentProvider 依赖，因为现在使用 ref 获取最新值
 
   useEffect(() => {
@@ -539,7 +759,8 @@ const App = () => {
 
     const requestHistoryData = () => {
       if (window.sendToJava) {
-        sendBridgeMessage('load_history_data');
+        // 传递 provider 参数给后端
+        sendBridgeMessage('load_history_data', currentProvider);
       } else {
         historyRetryCount++;
         if (historyRetryCount < MAX_HISTORY_RETRIES) {
@@ -557,7 +778,7 @@ const App = () => {
         clearTimeout(currentTimer);
       }
     };
-  }, [currentView]);
+  }, [currentView, currentProvider]); // 添加 currentProvider 依赖，provider 切换时自动刷新历史记录
 
   // 定期获取使用统计
   useEffect(() => {
@@ -681,6 +902,19 @@ const App = () => {
     };
     setMessages((prev) => [...prev, userMessage]);
 
+    // 发送消息后强制滚动到底部，确保用户能看到"正在生成响应"提示和新内容
+    isUserAtBottomRef.current = true;
+    requestAnimationFrame(() => {
+      if (messagesContainerRef.current) {
+        messagesContainerRef.current.scrollTop = messagesContainerRef.current.scrollHeight;
+      }
+    });
+
+    // 【FIX】在发送消息前，强制同步 provider 设置，确保后端使用正确的 SDK
+    console.log('[DEBUG] Current provider before send:', currentProvider);
+    sendBridgeMessage('set_provider', currentProvider);
+
+    // 发送消息（智能体提示词由后端自动注入）
     if (hasAttachments) {
       try {
         const payload = JSON.stringify({
@@ -705,7 +939,13 @@ const App = () => {
    * 处理模式选择
    */
   const handleModeSelect = (mode: PermissionMode) => {
+    if (currentProvider === 'codex') {
+      setPermissionMode('bypassPermissions');
+      sendBridgeMessage('set_mode', 'bypassPermissions');
+      return;
+    }
     setPermissionMode(mode);
+    setClaudePermissionMode(mode);
     sendBridgeMessage('set_mode', mode);
   };
 
@@ -727,10 +967,29 @@ const App = () => {
   const handleProviderSelect = (providerId: string) => {
     setCurrentProvider(providerId);
     sendBridgeMessage('set_provider', providerId);
+    const modeToSet = providerId === 'codex' ? 'bypassPermissions' : claudePermissionMode;
+    setPermissionMode(modeToSet);
+    sendBridgeMessage('set_mode', modeToSet);
 
     // 切换 provider 时,同时发送对应的模型
     const newModel = providerId === 'codex' ? selectedCodexModel : selectedClaudeModel;
     sendBridgeMessage('set_model', newModel);
+  };
+
+  /**
+   * 处理智能体选择
+   */
+  const handleAgentSelect = (agent: SelectedAgent | null) => {
+    setSelectedAgent(agent);
+    if (agent) {
+      sendBridgeMessage('set_selected_agent', JSON.stringify({
+        id: agent.id,
+        name: agent.name,
+        prompt: agent.prompt,
+      }));
+    } else {
+      sendBridgeMessage('set_selected_agent', '');
+    }
   };
 
   /**
@@ -798,12 +1057,13 @@ const App = () => {
     setShowNewSessionConfirm(false);
     sendBridgeMessage('create_new_session');
     setMessages([]);
-    // 移除通知：正在创建新会话...
+    setCurrentSessionId(null);
     // 重置使用量显示为 0%
     setUsagePercentage(0);
     setUsageUsedTokens(0);
     // 保留 maxTokens，等待后端推送；如果此前已知模型，可按默认 272K 预估
     setUsageMaxTokens((prev) => prev ?? 272000);
+    // Toast is shown by backend when session is actually created
   };
 
   const handleCancelNewSession = () => {
@@ -817,9 +1077,11 @@ const App = () => {
     // 直接创建新会话，不再弹出第二个确认框
     sendBridgeMessage('create_new_session');
     setMessages([]);
+    setCurrentSessionId(null);
     setUsagePercentage(0);
     setUsageUsedTokens(0);
     setUsageMaxTokens((prev) => prev ?? 272000);
+    // Toast is shown by backend when session is actually created
   };
 
   const handleCancelInterrupt = () => {
@@ -841,6 +1103,8 @@ const App = () => {
     console.log('[PERM_DEBUG][FRONTEND] Sending decision payload:', payload);
     sendBridgeMessage('permission_decision', payload);
     console.log('[PERM_DEBUG][FRONTEND] Decision sent, closing dialog');
+    permissionDialogOpenRef.current = false;
+    currentPermissionRequestRef.current = null;
     setPermissionDialogOpen(false);
     setCurrentPermissionRequest(null);
   };
@@ -860,8 +1124,50 @@ const App = () => {
     console.log('[PERM_DEBUG][FRONTEND] Sending decision payload:', payload);
     sendBridgeMessage('permission_decision', payload);
     console.log('[PERM_DEBUG][FRONTEND] Decision sent, closing dialog');
+    permissionDialogOpenRef.current = false;
+    currentPermissionRequestRef.current = null;
     setPermissionDialogOpen(false);
     setCurrentPermissionRequest(null);
+  };
+
+  /**
+   * 处理 AskUserQuestion 提交
+   */
+  const handleAskUserQuestionSubmit = (requestId: string, answers: Record<string, string>) => {
+    console.log('[ASK_USER_QUESTION][FRONTEND] handleAskUserQuestionSubmit called');
+    console.log('[ASK_USER_QUESTION][FRONTEND] requestId:', requestId);
+    console.log('[ASK_USER_QUESTION][FRONTEND] answers:', answers);
+    const payload = JSON.stringify({
+      requestId,
+      answers,
+    });
+    console.log('[ASK_USER_QUESTION][FRONTEND] Sending response payload:', payload);
+    sendBridgeMessage('ask_user_question_response', payload);
+    console.log('[ASK_USER_QUESTION][FRONTEND] Response sent, closing dialog');
+    askUserQuestionDialogOpenRef.current = false;
+    currentAskUserQuestionRequestRef.current = null;
+    setAskUserQuestionDialogOpen(false);
+    setCurrentAskUserQuestionRequest(null);
+  };
+
+  /**
+   * 处理 AskUserQuestion 取消
+   */
+  const handleAskUserQuestionCancel = (requestId: string) => {
+    console.log('[ASK_USER_QUESTION][FRONTEND] handleAskUserQuestionCancel called');
+    console.log('[ASK_USER_QUESTION][FRONTEND] requestId:', requestId);
+    // 发送空答案表示用户取消
+    const payload = JSON.stringify({
+      requestId,
+      answers: {},
+    });
+    console.log('[ASK_USER_QUESTION][FRONTEND] Sending cancel payload:', payload);
+    sendBridgeMessage('ask_user_question_response', payload);
+    console.log('[ASK_USER_QUESTION][FRONTEND] Cancel sent, closing dialog');
+    askUserQuestionDialogOpenRef.current = false;
+    currentAskUserQuestionRequestRef.current = null;
+    setAskUserQuestionDialogOpen(false);
+    setCurrentAskUserQuestionRequest(null);
   };
 
   /**
@@ -879,6 +1185,8 @@ const App = () => {
     console.log('[PERM_DEBUG][FRONTEND] Sending decision payload:', payload);
     sendBridgeMessage('permission_decision', payload);
     console.log('[PERM_DEBUG][FRONTEND] Decision sent, closing dialog');
+    permissionDialogOpenRef.current = false;
+    currentPermissionRequestRef.current = null;
     setPermissionDialogOpen(false);
     setCurrentPermissionRequest(null);
   };
@@ -896,6 +1204,7 @@ const App = () => {
 
   const loadHistorySession = (sessionId: string) => {
     sendBridgeMessage('load_session', sessionId);
+    setCurrentSessionId(sessionId);
     setCurrentView('chat');
   };
 
@@ -915,6 +1224,17 @@ const App = () => {
         sessions: updatedSessions,
         total: updatedTotal
       });
+
+      // 如果删除的是当前会话，清空消息并重置状态
+      if (sessionId === currentSessionId) {
+        setMessages([]);
+        setCurrentSessionId(null);
+        setUsagePercentage(0);
+        setUsageUsedTokens(0);
+        // 设置标志位，抑制后端 createNewSession 触发的 updateStatus toast
+        suppressNextStatusToastRef.current = true;
+        sendBridgeMessage('create_new_session');
+      }
 
       // 显示成功提示
       addToast('会话已删除', 'success');
@@ -1047,6 +1367,7 @@ const App = () => {
   const shouldShowMessage = (message: ClaudeMessage) => {
     // 过滤 isMeta 消息（如 "Caveat: The messages below were generated..."）
     if (message.raw && typeof message.raw === 'object' && 'isMeta' in message.raw && message.raw.isMeta === true) {
+      console.log('[Frontend] shouldShowMessage: filtered isMeta message');
       return false;
     }
 
@@ -1059,9 +1380,11 @@ const App = () => {
       text.includes('<command-message>') ||
       text.includes('<command-args>')
     )) {
+      console.log('[Frontend] shouldShowMessage: filtered command message');
       return false;
     }
     if (message.type === 'user' && text === '[tool_result]') {
+      console.log('[Frontend] shouldShowMessage: filtered tool_result');
       return false;
     }
     if (message.type === 'assistant') {
@@ -1076,14 +1399,19 @@ const App = () => {
       const rawBlocks = normalizeBlocks(message.raw);
       if (Array.isArray(rawBlocks) && rawBlocks.length > 0) {
         // 确保至少有一个非空的内容块
-        return rawBlocks.some(block => {
+        const hasValidBlock = rawBlocks.some(block => {
           if (block.type === 'text') {
             return block.text && block.text.trim().length > 0;
           }
           // 图片、工具使用等其他类型的块都应该显示
           return true;
         });
+        if (!hasValidBlock) {
+          console.log('[Frontend] shouldShowMessage: user message filtered - no valid blocks', { type: message.type, text: text?.substring(0, 100), rawBlocks });
+        }
+        return hasValidBlock;
       }
+      console.log('[Frontend] shouldShowMessage: user message filtered - empty content', { type: message.type, text: text?.substring(0, 100), hasRaw: !!message.raw });
       return false;
     }
     return true;
@@ -1376,7 +1704,10 @@ const App = () => {
                 </button>
                 <button
                   className="icon-button"
-                  onClick={() => setCurrentView('settings')}
+                  onClick={() => {
+                    setSettingsInitialTab(undefined);
+                    setCurrentView('settings');
+                  }}
                   data-tooltip={t('common.settings')}
                 >
                   <span className="codicon codicon-settings-gear" />
@@ -1388,7 +1719,11 @@ const App = () => {
       )}
 
       {currentView === 'settings' ? (
-        <SettingsView onClose={() => setCurrentView('chat')} />
+        <SettingsView
+          onClose={() => setCurrentView('chat')}
+          initialTab={settingsInitialTab}
+          currentProvider={currentProvider}
+        />
       ) : currentView === 'chat' ? (
         <>
           <div className="messages-container" ref={messagesContainerRef}>
@@ -1405,16 +1740,14 @@ const App = () => {
               }}
             >
               <div style={{ position: 'relative', display: 'inline-block' }}>
-                {currentProvider === 'codex' ? (
-                  <OpenAI.Avatar size={64} />
-                ) : (
-                  <Claude.Color size={58} />
-                )}
+                <BlinkingLogo provider={currentProvider} onProviderChange={handleProviderSelect} />
                 <span className="version-tag">
                   v{APP_VERSION}
                 </span>
               </div>
-              <div>{t('chat.sendMessage', { provider: currentProvider === 'codex' ? 'Codex Cli' : 'Claude Code' })}</div>
+              <div>
+                <AnimatedText text={t('chat.sendMessage', { provider: currentProvider === 'codex' ? 'Codex Cli' : 'Claude Code' })} />
+              </div>
             </div>
           )}
 
@@ -1439,7 +1772,13 @@ const App = () => {
                   ) : (
                     getContentBlocks(message).map((block, blockIndex) => (
                       <div key={`${messageIndex}-${blockIndex}`} className="content-block">
-                        {block.type === 'text' && <MarkdownBlock content={block.text ?? ''} />}
+                        {block.type === 'text' && (
+                          message.type === 'user' ? (
+                            <CollapsibleTextBlock content={block.text ?? ''} />
+                          ) : (
+                            <MarkdownBlock content={block.text ?? ''} />
+                          )
+                        )}
                         {block.type === 'image' && block.src && (
                           <div
                             className={`message-image-block ${message.type === 'user' ? 'user-image' : ''}`}
@@ -1456,11 +1795,11 @@ const App = () => {
                               }
                             }}
                             style={{ cursor: 'pointer' }}
-                            title="点击预览大图"
+                            title={t('chat.clickToPreview')}
                           >
                             <img
                               src={block.src}
-                              alt="用户上传的图片"
+                              alt={t('chat.userUploadedImage')}
                               style={{
                                 maxWidth: message.type === 'user' ? '200px' : '100%',
                                 maxHeight: message.type === 'user' ? '150px' : 'auto',
@@ -1488,7 +1827,7 @@ const App = () => {
                             </div>
                             {isThinkingExpanded(messageIndex, blockIndex) && (
                               <div className="thinking-content">
-                                {block.thinking ?? block.text ?? '(无思考内容)'}
+                                {block.thinking ?? block.text ?? t('chat.noThinkingContent')}
                               </div>
                             )}
                           </div>
@@ -1512,7 +1851,7 @@ const App = () => {
                               ) ? (
                               <EditToolBlock name={block.name} input={block.input} result={findToolResult(block.id, messageIndex)} />
                             ) : block.name &&
-                              ['bash', 'run_terminal_cmd', 'execute_command'].includes(
+                              ['bash', 'run_terminal_cmd', 'execute_command', 'shell_command'].includes(
                                 block.name.toLowerCase(),
                               ) ? (
                               <BashToolBlock
@@ -1553,6 +1892,7 @@ const App = () => {
       ) : (
         <HistoryView
           historyData={historyData}
+          currentProvider={currentProvider}
           onLoadSession={loadHistorySession}
           onDeleteSession={deleteHistorySession}
           onExportSession={exportHistorySession}
@@ -1580,6 +1920,8 @@ const App = () => {
             onModelSelect={handleModelSelect}
             onProviderSelect={handleProviderSelect}
             onToggleThinking={handleToggleThinking}
+            selectedAgent={selectedAgent}
+            onAgentSelect={handleAgentSelect}
             activeFile={contextInfo?.file}
             selectedLines={contextInfo?.startLine !== undefined && contextInfo?.endLine !== undefined
               ? (contextInfo.startLine === contextInfo.endLine
@@ -1587,6 +1929,10 @@ const App = () => {
                   : `L${contextInfo.startLine}-${contextInfo.endLine}`)
               : undefined}
             onClearContext={() => setContextInfo(null)}
+            onOpenAgentSettings={() => {
+              setSettingsInitialTab('agents');
+              setCurrentView('settings');
+            }}
           />
         </div>
       )}
@@ -1619,6 +1965,13 @@ const App = () => {
         onApprove={handlePermissionApprove}
         onSkip={handlePermissionSkip}
         onApproveAlways={handlePermissionApproveAlways}
+      />
+
+      <AskUserQuestionDialog
+        isOpen={askUserQuestionDialogOpen}
+        request={currentAskUserQuestionRequest}
+        onSubmit={handleAskUserQuestionSubmit}
+        onCancel={handleAskUserQuestionCancel}
       />
     </>
   );

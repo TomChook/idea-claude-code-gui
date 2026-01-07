@@ -66,6 +66,8 @@ export type CompletionType =
   | 'file'
   | 'directory'
   | 'command'
+  | 'agent'
+  | 'info'
   | 'separator'
   | 'section-header';
 
@@ -137,7 +139,7 @@ export interface DropdownPosition {
  * 触发查询信息
  */
 export interface TriggerQuery {
-  /** 触发符号 ('@' 或 '/') */
+  /** 触发符号 ('@' 或 '/' 或 '#') */
   trigger: string;
   /** 搜索关键词 */
   query: string;
@@ -145,6 +147,15 @@ export interface TriggerQuery {
   start: number;
   /** 查询结束的字符偏移位置 */
   end: number;
+}
+
+/**
+ * 选中的智能体信息
+ */
+export interface SelectedAgent {
+  id: string;
+  name: string;
+  prompt?: string;
 }
 
 // ============================================================
@@ -238,19 +249,24 @@ export const CLAUDE_MODELS: ModelInfo[] = [
  */
 export const CODEX_MODELS: ModelInfo[] = [
   {
-    id: 'gpt-5.1-codex',
-    label: 'gpt-5.1-codex',
-    description: '针对codex进行了优化'
+    id: 'gpt-5.2-codex',
+    label: 'gpt-5.2-codex',
+    description: 'Latest frontier agentic coding model.'
+  },
+  {
+    id: 'gpt-5.1-codex-max',
+    label: 'gpt-5.1-codex-max',
+    description: 'Codex-optimized flagship for deep and fast reasoning.'
   },
   {
     id: 'gpt-5.1-codex-mini',
     label: 'gpt-5.1-codex-mini',
-    description: '针对codex进行了优化。更便宜、更快，但性能较差'
+    description: 'Optimized for codex. Cheaper, faster, but less capable.'
   },
   {
-    id: 'gpt-5.1',
-    label: 'gpt-5.1',
-    description: '具有广泛的世界知识和强大的一般推理能力'
+    id: 'gpt-5.2',
+    label: 'gpt-5.2',
+    description: 'Latest frontier model with improvements across knowledge.'
   },
 ];
 
@@ -274,7 +290,7 @@ export interface ProviderInfo {
  */
 export const AVAILABLE_PROVIDERS: ProviderInfo[] = [
   { id: 'claude', label: 'Claude Code', icon: 'codicon-terminal', enabled: true },
-  { id: 'codex', label: 'Codex Cli', icon: 'codicon-terminal', enabled: false },
+  { id: 'codex', label: 'Codex Cli', icon: 'codicon-terminal', enabled: true },
   { id: 'gemini', label: 'Gemini Cli', icon: 'codicon-terminal', enabled: false },
 ];
 
@@ -358,6 +374,15 @@ export interface ChatInputBoxProps {
   onProviderSelect?: (providerId: string) => void;
   /** 切换思考模式 */
   onToggleThinking?: (enabled: boolean) => void;
+
+  /** 当前选中的智能体 */
+  selectedAgent?: SelectedAgent | null;
+  /** 选择智能体回调 */
+  onAgentSelect?: (agent: SelectedAgent | null) => void;
+  /** 清除智能体回调 */
+  onClearAgent?: () => void;
+  /** 打开智能体设置回调 */
+  onOpenAgentSettings?: () => void;
 }
 
 /**
@@ -370,6 +395,8 @@ export interface ButtonAreaProps {
   hasInputContent?: boolean;
   /** 是否在对话中 */
   isLoading?: boolean;
+  /** 是否正在增强提示词 */
+  isEnhancing?: boolean;
   /** 当前模型 */
   selectedModel?: string;
   /** 当前模式 */
@@ -383,10 +410,20 @@ export interface ButtonAreaProps {
   onModeSelect?: (mode: PermissionMode) => void;
   onModelSelect?: (modelId: string) => void;
   onProviderSelect?: (providerId: string) => void;
+  /** 增强提示词回调 */
+  onEnhancePrompt?: () => void;
   /** 是否开启始终思考 */
   alwaysThinkingEnabled?: boolean;
   /** 切换思考模式 */
   onToggleThinking?: (enabled: boolean) => void;
+  /** 当前选中的智能体 */
+  selectedAgent?: SelectedAgent | null;
+  /** 智能体选择回调 */
+  onAgentSelect?: (agent: SelectedAgent) => void;
+  /** 清除智能体回调 */
+  onClearAgent?: () => void;
+  /** 打开智能体设置回调 */
+  onOpenAgentSettings?: () => void;
 }
 
 /**

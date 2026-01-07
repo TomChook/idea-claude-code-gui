@@ -5,6 +5,7 @@
 
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import Anthropic from '@anthropic-ai/sdk';
+import { AnthropicBedrock } from '@anthropic-ai/bedrock-sdk';
 import { randomUUID } from 'crypto';
 
 import { setupApiKey, isCustomBaseUrl, loadClaudeSettings } from '../../config/api-config.js';
@@ -14,6 +15,67 @@ import { AsyncStream } from '../../utils/async-stream.js';
 import { canUseTool } from '../../permission-handler.js';
 import { persistJsonlMessage, loadSessionHistory } from './session-service.js';
 import { loadAttachments, buildContentBlocks } from './attachment-service.js';
+import { buildIDEContextPrompt } from '../system-prompts.js';
+
+const ACCEPT_EDITS_AUTO_APPROVE_TOOLS = new Set([
+  'Write',
+  'Edit',
+  'MultiEdit',
+  'CreateDirectory',
+  'MoveFile',
+  'CopyFile',
+  'Rename'
+]);
+
+function shouldAutoApproveTool(permissionMode, toolName) {
+  if (!toolName) return false;
+  if (permissionMode === 'bypassPermissions') return true;
+  if (permissionMode === 'acceptEdits') return ACCEPT_EDITS_AUTO_APPROVE_TOOLS.has(toolName);
+  return false;
+}
+
+function createPreToolUseHook(permissionMode) {
+  const normalizedPermissionMode = (!permissionMode || permissionMode === '') ? 'default' : permissionMode;
+
+  return async (input) => {
+    console.log('[PERM_DEBUG] PreToolUse hook called:', input?.tool_name);
+
+    if (normalizedPermissionMode === 'plan') {
+      return {
+        decision: 'block',
+        reason: 'Permission mode is plan (no execution)'
+      };
+    }
+
+    if (shouldAutoApproveTool(normalizedPermissionMode, input?.tool_name)) {
+      console.log('[PERM_DEBUG] Auto-approve tool:', input?.tool_name, 'mode:', normalizedPermissionMode);
+      return { decision: 'approve' };
+    }
+
+    console.log('[PERM_DEBUG] Calling canUseTool...');
+    try {
+      const result = await canUseTool(input?.tool_name, input?.tool_input);
+      console.log('[PERM_DEBUG] canUseTool returned:', result?.behavior);
+
+      if (result?.behavior === 'allow') {
+        return { decision: 'approve' };
+      }
+      if (result?.behavior === 'deny') {
+        return {
+          decision: 'block',
+          reason: result?.message || 'Permission denied'
+        };
+      }
+      return {};
+    } catch (error) {
+      console.error('[PERM_DEBUG] canUseTool error:', error?.message);
+      return {
+        decision: 'block',
+        reason: 'Permission check failed: ' + (error?.message || String(error))
+      };
+    }
+  };
+}
 
 /**
  * 发送消息（支持会话恢复）
@@ -28,14 +90,14 @@ import { loadAttachments, buildContentBlocks } from './attachment-service.js';
 			    const rawError = error?.message || String(error);
 			    const errorName = error?.name || 'Error';
 			    const errorStack = error?.stack || null;
-	
+
 			    // 之前这里对 AbortError / "Claude Code process aborted by user" 做了超时提示
 			    // 现在统一走错误处理逻辑，但仍然在 details 中记录是否为超时/中断类错误，方便排查
 			    const isAbortError =
 			      errorName === 'AbortError' ||
 			      rawError.includes('Claude Code process aborted by user') ||
 			      rawError.includes('The operation was aborted');
-	
+
 		    const settings = loadClaudeSettings();
 	    const env = settings?.env || {};
 
@@ -77,23 +139,19 @@ import { loadAttachments, buildContentBlocks } from './attachment-service.js';
 		    } else {
 		      baseUrlSource = '默认值（https://api.anthropic.com）';
 		    }
-		
+
 		    const heading = isAbortError
 		      ? 'Claude Code 运行被中断（可能是响应超时或用户取消）：'
 		      : 'Claude Code 出现错误：';
-		
-		    const tailLine = isAbortError
-		      ? '提示：如果你没有手动中断请求，这通常是由于响应超时、网络问题或后端服务异常导致的。你也可以检查 ~/.claude/settings.json 中的配置是否正确。'
-		      : '请检查 ~/.claude/settings.json 或插件设置中的 Claude Code 配置，确认 API Key 与 Base URL 是否正确。';
-		
+
 		    const userMessage = [
 	      heading,
 	      `- 错误信息: ${rawError}`,
 	      `- 当前 API Key 来源: ${keySource}`,
 	      `- 当前 API Key 预览: ${keyPreview}`,
 	      `- 当前 Base URL: ${baseUrl}（来源: ${baseUrlSource}）`,
-	      '',
-	      tailLine
+	      `- tip：cli可以读取 环境变量 或者 setting.json 两种方式；本插件为了避免产生问题，只支持读取setting.json 内容，您可以在 本插件右上角设置 - 供应商管理配置下即可使用`,
+	      ''
 	    ].join('\n');
 
 	    return {
@@ -123,7 +181,7 @@ import { loadAttachments, buildContentBlocks } from './attachment-service.js';
   }
 }
 
-export async function sendMessage(message, resumeSessionId = null, cwd = null, permissionMode = null, model = null, openedFiles = null) {
+export async function sendMessage(message, resumeSessionId = null, cwd = null, permissionMode = null, model = null, openedFiles = null, agentPrompt = null) {
 	  let timeoutId;
 	  try {
     process.env.CLAUDE_CODE_ENTRYPOINT = process.env.CLAUDE_CODE_ENTRYPOINT || 'sdk-ts';
@@ -170,59 +228,16 @@ export async function sendMessage(message, resumeSessionId = null, cwd = null, p
     const sdkModelName = mapModelIdToSdkName(model);
     console.log('[DEBUG] Model mapping:', model, '->', sdkModelName);
 
-	    // Build systemPrompt.append content (for adding opened files context)
-	    let systemPromptAppend = '';
-	    if (openedFiles && typeof openedFiles === 'object') {
-	      const { active, selection, others } = openedFiles;
-	      const hasActive = active && active.trim() !== '';
-	      const hasSelection = selection && selection.selectedText;
-	      const hasOthers = Array.isArray(others) && others.length > 0;
-
-	      if (hasActive || hasOthers) {
-	        console.log('[DEBUG] Building systemPrompt.append with active file:', active,
-	                    'selection:', hasSelection ? 'yes' : 'no',
-	                    'other files:', others?.length || 0);
-	        systemPromptAppend = '\n\n## Currently Open Files in IDE\n\n';
-	        systemPromptAppend += 'Note: File paths may include line references in format `#LX-Y` (lines X to Y) or `#LX` (single line X).\n\n';
-
-	        if (hasActive) {
-	          systemPromptAppend += '**Currently Active File** (primary focus):\n';
-	          systemPromptAppend += `- ${active}`;
-
-	          // If there's a code selection, highlight it
-	          if (hasSelection) {
-	            systemPromptAppend += ` (lines ${selection.startLine}-${selection.endLine} selected)\n\n`;
-	            systemPromptAppend += '**Selected Code** (this is what the user is specifically asking about):\n';
-	            systemPromptAppend += '```\n';
-	            systemPromptAppend += selection.selectedText;
-	            systemPromptAppend += '\n```\n\n';
-	            systemPromptAppend += 'This selected code is the PRIMARY FOCUS. The user\'s question is most likely about this specific code section.\n';
-	          } else {
-	            systemPromptAppend += '\n\n';
-	            systemPromptAppend += 'This is the file the user is currently viewing/editing. It should be the main focus when answering questions.\n';
-	          }
-	        }
-
-	        if (hasOthers) {
-	          if (hasActive) {
-	            systemPromptAppend += '\n**Other Open Files** (potentially relevant):\n';
-	          } else {
-	            systemPromptAppend += 'User has the following files open:\n';
-	          }
-	          others.forEach(file => {
-	            systemPromptAppend += `- ${file}\n`;
-	          });
-	          if (hasActive && !hasSelection) {
-	            systemPromptAppend += '\nThese files may be related to the question, but are not the primary focus.';
-	          }
-	        }
-	      }
-	    }
+	    // Build systemPrompt.append content (for adding opened files context and agent prompt)
+	    // 使用统一的提示词管理模块构建 IDE 上下文提示词（包括智能体提示词）
+	    console.log('[Agent] message-service.sendMessage received agentPrompt:', agentPrompt ? `✓ (${agentPrompt.length} chars)` : '✗ null');
+	    const systemPromptAppend = buildIDEContextPrompt(openedFiles, agentPrompt);
+	    console.log('[Agent] systemPromptAppend built:', systemPromptAppend ? `✓ (${systemPromptAppend.length} chars)` : '✗ empty');
 
 	    // 准备选项
 	    // 注意：不再传递 pathToClaudeCodeExecutable，让 SDK 自动使用内置 cli.js
 	    // 这样可以避免 Windows 下系统 CLI 路径问题（ENOENT 错误）
-	    const effectivePermissionMode = permissionMode || 'default';
+	    const effectivePermissionMode = (!permissionMode || permissionMode === '') ? 'default' : permissionMode;
 	    const shouldUseCanUseTool = effectivePermissionMode === 'default';
 	    console.log('[PERM_DEBUG] permissionMode:', permissionMode);
 	    console.log('[PERM_DEBUG] effectivePermissionMode:', effectivePermissionMode);
@@ -258,6 +273,11 @@ export async function sendMessage(message, resumeSessionId = null, cwd = null, p
 	        )
 	      ),
 	      canUseTool: shouldUseCanUseTool ? canUseTool : undefined,
+	      hooks: {
+	        PreToolUse: [{
+	          hooks: [createPreToolUseHook(effectivePermissionMode)]
+	        }]
+	      },
 	      // 不传递 pathToClaudeCodeExecutable，SDK 将自动使用内置 cli.js
 	      settingSources: ['user', 'project', 'local'],
 	      // 使用 Claude Code 预设系统提示，让 Claude 知道当前工作目录
@@ -270,6 +290,7 @@ export async function sendMessage(message, resumeSessionId = null, cwd = null, p
 	      }
 	    };
 	    console.log('[PERM_DEBUG] options.canUseTool:', options.canUseTool ? 'SET' : 'NOT SET');
+	    console.log('[PERM_DEBUG] options.hooks:', options.hooks ? 'SET (PreToolUse)' : 'NOT SET');
 
 		// 使用 AbortController 实现 60 秒超时控制（已发现严重问题，暂时禁用自动超时，仅保留正常查询逻辑）
 		// const abortController = new AbortController();
@@ -286,19 +307,19 @@ export async function sendMessage(message, resumeSessionId = null, cwd = null, p
     }
 
 	    console.log('[DEBUG] Query started, waiting for messages...');
-	
+
 	    // 调用 query 函数
 	    const result = query({
 	      prompt: message,
 	      options
 	    });
-	
+
 		// 设置 60 秒超时，超时后通过 AbortController 取消查询（已发现严重问题，暂时注释掉自动超时逻辑）
 		// timeoutId = setTimeout(() => {
 		//   console.log('[DEBUG] Query timeout after 60 seconds, aborting...');
 		//   abortController.abort();
 		// }, 60000);
-	
+
 	    console.log('[DEBUG] Starting message loop...');
 
     let currentSessionId = resumeSessionId;
@@ -395,7 +416,7 @@ export async function sendMessage(message, resumeSessionId = null, cwd = null, p
 	      success: true,
 	      sessionId: currentSessionId
 	    }));
-	
+
 	  } catch (error) {
 	    const payload = buildConfigErrorPayload(error);
 	    console.error('[SEND_ERROR]', JSON.stringify(payload));
@@ -431,6 +452,9 @@ export async function sendMessageWithAnthropicSDK(message, resumeSessionId, cwd,
       // 优先使用 Bearer（ANTHROPIC_AUTH_TOKEN），避免继续发送 x-api-key
       delete process.env.ANTHROPIC_API_KEY;
       process.env.ANTHROPIC_AUTH_TOKEN = apiKey;
+    } else if (authType === 'aws_bedrock') {
+        console.log('[DEBUG] Using AWS_BEDROCK authentication (AWS_BEDROCK)');
+        client = new AnthropicBedrock();
     } else {
       console.log('[DEBUG] Using API Key authentication (ANTHROPIC_API_KEY)');
       // 使用 apiKey 参数（x-api-key 认证）
@@ -601,7 +625,7 @@ export async function sendMessageWithAnthropicSDK(message, resumeSessionId, cwd,
 /**
  * 使用 Claude Agent SDK 发送带附件的消息（多模态）
  */
-	export async function sendMessageWithAttachments(message, resumeSessionId = null, cwd = null, permissionMode = null, model = null, stdinData = null) {
+export async function sendMessageWithAttachments(message, resumeSessionId = null, cwd = null, permissionMode = null, model = null, stdinData = null) {
 	  let timeoutId;
 	  try {
     process.env.CLAUDE_CODE_ENTRYPOINT = process.env.CLAUDE_CODE_ENTRYPOINT || 'sdk-ts';
@@ -621,57 +645,15 @@ export async function sendMessageWithAnthropicSDK(message, resumeSessionId, cwd,
     // 加载附件
     const attachments = await loadAttachments(stdinData);
 
-    // 提取打开的文件列表（从 stdinData）
+    // 提取打开的文件列表和智能体提示词（从 stdinData）
     const openedFiles = stdinData?.openedFiles || null;
+    const agentPrompt = stdinData?.agentPrompt || null;
+    console.log('[Agent] message-service.sendMessageWithAttachments received agentPrompt:', agentPrompt ? `✓ (${agentPrompt.length} chars)` : '✗ null');
 
-    // Build systemPrompt.append content (for adding opened files context)
-    let systemPromptAppend = '';
-    if (openedFiles && typeof openedFiles === 'object') {
-      const { active, selection, others } = openedFiles;
-      const hasActive = active && active.trim() !== '';
-      const hasSelection = selection && selection.selectedText;
-      const hasOthers = Array.isArray(others) && others.length > 0;
-
-      if (hasActive || hasOthers) {
-        console.log('[DEBUG] (withAttachments) Building systemPrompt.append with active file:', active,
-                    'selection:', hasSelection ? 'yes' : 'no',
-                    'other files:', others?.length || 0);
-        systemPromptAppend = '\n\n## Currently Open Files in IDE\n\n';
-        systemPromptAppend += 'Note: File paths may include line references in format `#LX-Y` (lines X to Y) or `#LX` (single line X).\n\n';
-
-        if (hasActive) {
-          systemPromptAppend += '**Currently Active File** (primary focus):\n';
-          systemPromptAppend += `- ${active}`;
-
-          // If there's a code selection, highlight it
-          if (hasSelection) {
-            systemPromptAppend += ` (lines ${selection.startLine}-${selection.endLine} selected)\n\n`;
-            systemPromptAppend += '**Selected Code** (this is what the user is specifically asking about):\n';
-            systemPromptAppend += '```\n';
-            systemPromptAppend += selection.selectedText;
-            systemPromptAppend += '\n```\n\n';
-            systemPromptAppend += 'This selected code is the PRIMARY FOCUS. The user\'s question is most likely about this specific code section.\n';
-          } else {
-            systemPromptAppend += '\n\n';
-            systemPromptAppend += 'This is the file the user is currently viewing/editing. It should be the main focus when answering questions.\n';
-          }
-        }
-
-        if (hasOthers) {
-          if (hasActive) {
-            systemPromptAppend += '\n**Other Open Files** (potentially relevant):\n';
-          } else {
-            systemPromptAppend += 'User has the following files open:\n';
-          }
-          others.forEach(file => {
-            systemPromptAppend += `- ${file}\n`;
-          });
-          if (hasActive && !hasSelection) {
-            systemPromptAppend += '\nThese files may be related to the question, but are not the primary focus.';
-          }
-        }
-      }
-    }
+    // Build systemPrompt.append content (for adding opened files context and agent prompt)
+    // 使用统一的提示词管理模块构建 IDE 上下文提示词（包括智能体提示词）
+    const systemPromptAppend = buildIDEContextPrompt(openedFiles, agentPrompt);
+    console.log('[Agent] systemPromptAppend built (with attachments):', systemPromptAppend ? `✓ (${systemPromptAppend.length} chars)` : '✗ empty');
 
     // 构建用户消息内容块
     const contentBlocks = buildContentBlocks(attachments, message);
@@ -704,38 +686,7 @@ export async function sendMessageWithAnthropicSDK(message, resumeSessionId, cwd,
 
     // PreToolUse hook 用于权限控制（替代 canUseTool，因为在 AsyncIterable 模式下 canUseTool 不被调用）
     // 参见 docs/multimodal-permission-bug.md
-    const preToolUseHook = async (input) => {
-      console.log('[PERM_DEBUG] (withAttachments) PreToolUse hook called:', input.tool_name);
-
-      // 非 default 模式下自动允许所有工具
-      if (normalizedPermissionMode !== 'default') {
-        console.log('[PERM_DEBUG] (withAttachments) Auto-approve (non-default mode)');
-        return { decision: 'approve' };
-      }
-
-      // 调用 canUseTool 进行权限检查
-      console.log('[PERM_DEBUG] (withAttachments) Calling canUseTool...');
-      try {
-        const result = await canUseTool(input.tool_name, input.tool_input);
-        console.log('[PERM_DEBUG] (withAttachments) canUseTool returned:', result.behavior);
-
-        if (result.behavior === 'allow') {
-          return { decision: 'approve' };
-        } else if (result.behavior === 'deny') {
-          return {
-            decision: 'block',
-            reason: result.message || 'Permission denied'
-          };
-        }
-        return {};
-      } catch (error) {
-        console.error('[PERM_DEBUG] (withAttachments) canUseTool error:', error.message);
-        return {
-          decision: 'block',
-          reason: 'Permission check failed: ' + error.message
-        };
-      }
-    };
+    const preToolUseHook = createPreToolUseHook(normalizedPermissionMode);
 
     // 注意：根据 SDK 文档，如果不指定 matcher，则该 Hook 会匹配所有工具
     // 这里统一使用一个全局 PreToolUse Hook，由 Hook 内部决定哪些工具自动放行
@@ -771,11 +722,11 @@ export async function sendMessageWithAnthropicSDK(message, resumeSessionId, cwd,
       // 同时设置 canUseTool 和 hooks，确保至少一个生效
       // 在 AsyncIterable 模式下 canUseTool 可能不被调用，所以必须配置 PreToolUse hook
       canUseTool: normalizedPermissionMode === 'default' ? canUseTool : undefined,
-      hooks: normalizedPermissionMode === 'default' ? {
+      hooks: {
         PreToolUse: [{
           hooks: [preToolUseHook]
         }]
-      } : undefined,
+      },
       // 不传递 pathToClaudeCodeExecutable，SDK 将自动使用内置 cli.js
       settingSources: ['user', 'project', 'local'],
       // 使用 Claude Code 预设系统提示，让 Claude 知道当前工作目录
@@ -801,7 +752,7 @@ export async function sendMessageWithAnthropicSDK(message, resumeSessionId, cwd,
 	      options.resume = resumeSessionId;
 	      console.log('[RESUMING]', resumeSessionId);
 	    }
-	
+
 		    const result = query({
 		      prompt: inputStream,
 		      options
@@ -812,7 +763,7 @@ export async function sendMessageWithAnthropicSDK(message, resumeSessionId, cwd,
 	    //   console.log('[DEBUG] Query with attachments timeout after 30 seconds, aborting...');
 	    //   abortController.abort();
 	    // }, 30000);
-	
+
 		    let currentSessionId = resumeSessionId;
 
 		    try {
@@ -966,6 +917,84 @@ export async function getSlashCommands(cwd = null) {
       success: false,
       error: error.message,
       commands: []
+    }));
+  }
+}
+
+/**
+ * 获取 MCP 服务器连接状态
+ * 通过 SDK 的 mcpServerStatus() 方法获取所有配置的 MCP 服务器的连接状态
+ * @param {string} cwd - 工作目录（可选）
+ */
+export async function getMcpServerStatus(cwd = null) {
+  try {
+    process.env.CLAUDE_CODE_ENTRYPOINT = process.env.CLAUDE_CODE_ENTRYPOINT || 'sdk-ts';
+
+    // 设置 API Key
+    setupApiKey();
+
+    // 确保 HOME 环境变量设置正确
+    if (!process.env.HOME) {
+      const os = await import('os');
+      process.env.HOME = os.homedir();
+    }
+
+    // 智能确定工作目录
+    const workingDirectory = selectWorkingDirectory(cwd);
+    try {
+      process.chdir(workingDirectory);
+    } catch (chdirError) {
+      console.error('[WARNING] Failed to change process.cwd():', chdirError.message);
+    }
+
+    // 创建一个空的输入流
+    const inputStream = new AsyncStream();
+
+    // 调用 query 函数，使用空输入流
+    const result = query({
+      prompt: inputStream,
+      options: {
+        cwd: workingDirectory,
+        permissionMode: 'default',
+        maxTurns: 0,
+        canUseTool: async () => ({
+          behavior: 'deny',
+          message: 'Config loading only'
+        }),
+        tools: { type: 'preset', preset: 'claude_code' },
+        settingSources: ['user', 'project', 'local'],
+        stderr: (data) => {
+          if (data && data.trim()) {
+            console.log(`[SDK-STDERR] ${data.trim()}`);
+          }
+        }
+      }
+    });
+
+    // 立即关闭输入流
+    inputStream.done();
+
+    // 获取 MCP 服务器状态
+    // SDK 返回的格式是 McpServerStatus[]，包含 name, status, serverInfo
+    const mcpStatus = await result.mcpServerStatus?.() || [];
+
+    // 清理资源
+    await result.return?.();
+
+    // 输出 MCP 服务器状态
+    console.log('[MCP_SERVER_STATUS]', JSON.stringify(mcpStatus));
+
+    console.log(JSON.stringify({
+      success: true,
+      servers: mcpStatus
+    }));
+
+  } catch (error) {
+    console.error('[GET_MCP_SERVER_STATUS_ERROR]', error.message);
+    console.log(JSON.stringify({
+      success: false,
+      error: error.message,
+      servers: []
     }));
   }
 }

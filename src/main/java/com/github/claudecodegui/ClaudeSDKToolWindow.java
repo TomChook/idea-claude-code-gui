@@ -1,9 +1,38 @@
 package com.github.claudecodegui;
 
+import com.github.claudecodegui.bridge.NodeDetector;
+import com.github.claudecodegui.cache.SlashCommandCache;
+import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
+import com.github.claudecodegui.provider.codex.CodexSDKBridge;
+import com.github.claudecodegui.handler.*;
+import com.github.claudecodegui.permission.PermissionRequest;
+import com.github.claudecodegui.permission.PermissionService;
+import com.github.claudecodegui.startup.BridgePreloader;
+import com.github.claudecodegui.ui.ErrorPanelBuilder;
+import com.github.claudecodegui.util.FontConfigService;
+import com.github.claudecodegui.util.HtmlLoader;
+import com.github.claudecodegui.util.JBCefBrowserFactory;
+import com.github.claudecodegui.util.JsUtils;
+import com.github.claudecodegui.util.LanguageConfigService;
+import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.intellij.ide.util.PropertiesComponent;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
+import com.intellij.openapi.editor.Editor;
+import com.intellij.openapi.editor.EditorFactory;
+import com.intellij.openapi.editor.event.SelectionEvent;
+import com.intellij.openapi.editor.event.SelectionListener;
+import com.intellij.openapi.fileEditor.FileDocumentManager;
+import com.intellij.openapi.fileEditor.FileEditorManager;
+import com.intellij.openapi.fileEditor.FileEditorManagerEvent;
+import com.intellij.openapi.fileEditor.FileEditorManagerListener;
 import com.intellij.openapi.project.DumbAware;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.openapi.vfs.VirtualFileManager;
 import com.intellij.openapi.wm.ToolWindow;
 import com.intellij.openapi.wm.ToolWindowFactory;
 import com.intellij.ui.content.Content;
@@ -11,45 +40,26 @@ import com.intellij.ui.content.ContentFactory;
 import com.intellij.ui.jcef.JBCefBrowser;
 import com.intellij.ui.jcef.JBCefBrowserBase;
 import com.intellij.ui.jcef.JBCefJSQuery;
-import com.intellij.ide.util.PropertiesComponent;
-import com.intellij.openapi.vfs.VirtualFileManager;
-import com.intellij.openapi.fileEditor.FileEditorManager;
-import com.intellij.openapi.fileEditor.FileEditorManagerListener;
-import com.intellij.openapi.fileEditor.FileEditorManagerEvent;
-import com.intellij.openapi.editor.event.SelectionListener;
-import com.intellij.openapi.editor.event.SelectionEvent;
-import com.intellij.openapi.editor.EditorFactory;
-import com.intellij.util.messages.MessageBusConnection;
-import com.intellij.openapi.vfs.VirtualFile;
-import com.intellij.openapi.editor.Editor;
-import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.util.Alarm;
+import com.intellij.util.messages.MessageBusConnection;
 import org.cef.browser.CefBrowser;
 import org.cef.browser.CefFrame;
 import org.cef.handler.CefLoadHandlerAdapter;
 import org.jetbrains.annotations.NotNull;
 
-import com.github.claudecodegui.handler.*;
-import com.github.claudecodegui.permission.PermissionRequest;
-import com.github.claudecodegui.permission.PermissionService;
-import com.github.claudecodegui.ui.ErrorPanelBuilder;
-import com.github.claudecodegui.util.HtmlLoader;
-import com.github.claudecodegui.util.JBCefBrowserFactory;
-import com.github.claudecodegui.util.JsUtils;
-import com.github.claudecodegui.cache.SlashCommandCache;
-import com.google.gson.Gson;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
-
 import javax.swing.*;
 import java.awt.*;
-import java.awt.datatransfer.*;
-import java.awt.dnd.*;
+import java.awt.datatransfer.Clipboard;
+import java.awt.datatransfer.DataFlavor;
+import java.awt.datatransfer.Transferable;
+import java.awt.dnd.DnDConstants;
+import java.awt.dnd.DropTarget;
+import java.awt.dnd.DropTargetAdapter;
+import java.awt.dnd.DropTargetDropEvent;
+import java.io.File;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.io.File;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.*;
 
 /**
  * Claude SDK 聊天工具窗口
@@ -59,6 +69,7 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
 
     private static final Logger LOG = Logger.getInstance(ClaudeSDKToolWindow.class);
     private static final Map<Project, ClaudeChatWindow> instances = new ConcurrentHashMap<>();
+    private static volatile boolean shutdownHookRegistered = false;
 
     /**
      * 获取指定项目的聊天窗口实例.
@@ -72,9 +83,12 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
 
     @Override
     public void createToolWindowContent(@NotNull Project project, @NotNull ToolWindow toolWindow) {
+        // 注册 JVM Shutdown Hook（只注册一次）
+        registerShutdownHook();
+
         ClaudeChatWindow chatWindow = new ClaudeChatWindow(project);
         ContentFactory contentFactory = ContentFactory.getInstance();
-        Content content = contentFactory.createContent(chatWindow.getContent(), "GUI", false);
+        Content content = contentFactory.createContent(chatWindow.getContent(), "", false);
         toolWindow.getContentManager().addContent(content);
 
         content.setDisposer(() -> {
@@ -83,6 +97,53 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
                 window.dispose();
             }
         });
+    }
+
+    /**
+     * 注册 JVM Shutdown Hook，确保在 IDEA 关闭时清理所有 Node.js 进程
+     * 这是最后的保底机制，即使 dispose() 未被正常调用也能清理进程
+     */
+    private static synchronized void registerShutdownHook() {
+        if (shutdownHookRegistered) {
+            return;
+        }
+        shutdownHookRegistered = true;
+
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            LOG.info("[ShutdownHook] IDEA 正在关闭，清理所有 Node.js 进程...");
+
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                Future<?> future = executor.submit(() -> {
+                    // 复制实例列表，避免并发修改
+                    for (ClaudeChatWindow window : new java.util.ArrayList<>(instances.values())) {
+                        try {
+                            if (window != null && window.claudeSDKBridge != null) {
+                                window.claudeSDKBridge.cleanupAllProcesses();
+                            }
+                            if (window != null && window.codexSDKBridge != null) {
+                                window.codexSDKBridge.cleanupAllProcesses();
+                            }
+                        } catch (Exception e) {
+                            // Shutdown hook 中不要抛出异常
+                            LOG.error("[ShutdownHook] 清理进程时出错: " + e.getMessage());
+                        }
+                    }
+                });
+
+                // 最多等待3秒
+                future.get(3, TimeUnit.SECONDS);
+                LOG.info("[ShutdownHook] Node.js 进程清理完成");
+            } catch (TimeoutException e) {
+                LOG.warn("[ShutdownHook] 清理进程超时(3秒)，强制退出");
+            } catch (Exception e) {
+                LOG.error("[ShutdownHook] 清理进程失败: " + e.getMessage());
+            } finally {
+                executor.shutdownNow();
+            }
+        }, "Claude-Process-Cleanup-Hook"));
+
+        LOG.info("[ShutdownHook] JVM Shutdown Hook 已注册");
     }
 
     public static void addSelectionFromExternal(Project project, String selectionInfo) {
@@ -145,6 +206,7 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
             createUIComponents();
             registerSessionLoadListener();
             registerInstance();
+            initializeStatusBar();
 
             this.initialized = true;
             LOG.info("窗口实例已完全初始化，项目: " + project.getName());
@@ -162,8 +224,8 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
             try {
                 String basePath = project.getBasePath();
                 if (basePath == null) return;
-                java.io.File bridgeDir = new java.io.File(basePath, "ai-bridge");
-                java.io.File channelManager = new java.io.File(bridgeDir, "channel-manager.js");
+                File bridgeDir = new File(basePath, "ai-bridge");
+                File channelManager = new File(bridgeDir, "channel-manager.js");
                 if (bridgeDir.exists() && bridgeDir.isDirectory() && channelManager.exists()) {
                     claudeSDKBridge.setSdkTestDir(bridgeDir.getAbsolutePath());
                     LOG.info("Overriding ai-bridge path to project directory: " + bridgeDir.getAbsolutePath());
@@ -184,15 +246,43 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
             try {
                 PropertiesComponent props = PropertiesComponent.getInstance();
                 String savedNodePath = props.getValue(NODE_PATH_PROPERTY_KEY);
+
                 if (savedNodePath != null && !savedNodePath.trim().isEmpty()) {
+                    // 使用已保存的路径
                     String path = savedNodePath.trim();
-                    // 同时设置 Claude 和 Codex 的 Node.js 路径
                     claudeSDKBridge.setNodeExecutable(path);
                     codexSDKBridge.setNodeExecutable(path);
+                    // 验证并缓存 Node.js 版本
+                    claudeSDKBridge.verifyAndCacheNodePath(path);
                     LOG.info("Using manually configured Node.js path: " + path);
+                } else {
+                    // 首次安装或未配置路径时，自动检测并缓存
+                    LOG.info("No saved Node.js path found, attempting auto-detection...");
+                    com.github.claudecodegui.model.NodeDetectionResult detected =
+                        claudeSDKBridge.detectNodeWithDetails();
+
+                    if (detected != null && detected.isFound() && detected.getNodePath() != null) {
+                        String detectedPath = detected.getNodePath();
+                        String detectedVersion = detected.getNodeVersion();
+
+                        // 保存检测到的路径
+                        props.setValue(NODE_PATH_PROPERTY_KEY, detectedPath);
+
+                        // 设置到两个 bridge
+                        claudeSDKBridge.setNodeExecutable(detectedPath);
+                        codexSDKBridge.setNodeExecutable(detectedPath);
+
+                        // 验证并缓存版本信息
+                        claudeSDKBridge.verifyAndCacheNodePath(detectedPath);
+
+                        LOG.info("Auto-detected Node.js: " + detectedPath + " (" + detectedVersion + ")");
+                    } else {
+                        LOG.warn("Failed to auto-detect Node.js path. Error: " +
+                            (detected != null ? detected.getErrorMessage() : "Unknown error"));
+                    }
                 }
             } catch (Exception e) {
-                LOG.warn("Failed to load manual Node.js path: " + e.getMessage());
+                LOG.error("Failed to load Node.js path: " + e.getMessage(), e);
             }
         }
 
@@ -205,11 +295,41 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
                     if (session != null) {
                         session.setPermissionMode(mode);
                         LOG.info("Loaded permission mode from settings: " + mode);
+                        // Update status bar
+                        com.github.claudecodegui.notifications.ClaudeNotifier.setMode(project, mode);
                     }
                 }
             } catch (Exception e) {
                 LOG.warn("Failed to load permission mode: " + e.getMessage());
             }
+        }
+
+        private void initializeStatusBar() {
+            ApplicationManager.getApplication().invokeLater(() -> {
+                if (project == null || disposed) return;
+
+                // Set initial mode
+                String mode = session != null ? session.getPermissionMode() : "default";
+                com.github.claudecodegui.notifications.ClaudeNotifier.setMode(project, mode);
+
+                // Set initial model
+                String model = session != null ? session.getModel() : "claude-sonnet-4-5";
+                com.github.claudecodegui.notifications.ClaudeNotifier.setModel(project, model);
+
+                // Set initial agent
+                try {
+                    String selectedId = settingsService.getSelectedAgentId();
+                    if (selectedId != null) {
+                        JsonObject agent = settingsService.getAgent(selectedId);
+                        if (agent != null) {
+                            String agentName = agent.has("name") ? agent.get("name").getAsString() : "Agent";
+                            com.github.claudecodegui.notifications.ClaudeNotifier.setAgent(project, agentName);
+                        }
+                    }
+                } catch (Exception e) {
+                    LOG.warn("Failed to set initial agent in status bar: " + e.getMessage());
+                }
+            });
         }
 
         private void savePermissionModeToSettings(String mode) {
@@ -236,7 +356,10 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
             // 使用项目注册机制，支持多窗口场景
             permissionService.registerDialogShower(project, (toolName, inputs) ->
                 permissionHandler.showFrontendPermissionDialog(toolName, inputs));
-            LOG.info("Started permission service with frontend dialog for project: " + project.getName());
+            // 注册 AskUserQuestion 对话框显示器
+            permissionService.registerAskUserQuestionDialogShower(project, (requestId, questionsData) ->
+                permissionHandler.showAskUserQuestionDialog(requestId, questionsData));
+            LOG.info("Started permission service with frontend dialog and AskUserQuestion dialog for project: " + project.getName());
         }
 
         private void initializeHandlers() {
@@ -265,6 +388,8 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
             messageDispatcher.registerHandler(new SessionHandler(handlerContext));
             messageDispatcher.registerHandler(new FileExportHandler(handlerContext));
             messageDispatcher.registerHandler(new DiffHandler(handlerContext));
+            messageDispatcher.registerHandler(new PromptEnhancerHandler(handlerContext));
+            messageDispatcher.registerHandler(new AgentHandler(handlerContext));
 
             // 权限处理器（需要特殊回调）
             this.permissionHandler = new PermissionHandler(handlerContext);
@@ -375,9 +500,76 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
         }
 
         private void createUIComponents() {
+            // Use the shared resolver from BridgePreloader for consistent state
+            com.github.claudecodegui.bridge.BridgeDirectoryResolver sharedResolver = BridgePreloader.getSharedResolver();
+
+            // Check if bridge extraction is in progress (non-blocking check)
+            if (sharedResolver.isExtractionInProgress()) {
+                LOG.info("[ClaudeSDKToolWindow] Bridge extraction in progress, showing loading panel...");
+                showLoadingPanel();
+
+                // Register async callback to reinitialize when extraction completes
+                sharedResolver.getExtractionFuture().thenAcceptAsync(ready -> {
+                    if (ready) {
+                        reinitializeAfterExtraction();
+                    } else {
+                        ApplicationManager.getApplication().invokeLater(this::showErrorPanel);
+                    }
+                });
+                return;
+            }
+
+            PropertiesComponent props = PropertiesComponent.getInstance();
+            String savedNodePath = props.getValue(NODE_PATH_PROPERTY_KEY);
+            com.github.claudecodegui.model.NodeDetectionResult nodeResult = null;
+
+            if (savedNodePath != null && !savedNodePath.trim().isEmpty()) {
+                String trimmed = savedNodePath.trim();
+                claudeSDKBridge.setNodeExecutable(trimmed);
+                codexSDKBridge.setNodeExecutable(trimmed);
+                nodeResult = claudeSDKBridge.verifyAndCacheNodePath(trimmed);
+                if (nodeResult == null || !nodeResult.isFound()) {
+                    showInvalidNodePathPanel(trimmed, nodeResult != null ? nodeResult.getErrorMessage() : null);
+                    return;
+                }
+            } else {
+                nodeResult = claudeSDKBridge.detectNodeWithDetails();
+                if (nodeResult != null && nodeResult.isFound() && nodeResult.getNodePath() != null) {
+                    props.setValue(NODE_PATH_PROPERTY_KEY, nodeResult.getNodePath());
+                    claudeSDKBridge.setNodeExecutable(nodeResult.getNodePath());
+                    codexSDKBridge.setNodeExecutable(nodeResult.getNodePath());
+                    // 关键修复：缓存自动检测到的 Node.js 版本
+                    claudeSDKBridge.verifyAndCacheNodePath(nodeResult.getNodePath());
+                }
+            }
+
             if (!claudeSDKBridge.checkEnvironment()) {
+                // Check if bridge extraction is still in progress
+                // If so, show loading panel instead of error panel
+                if (sharedResolver.isExtractionInProgress()) {
+                    LOG.info("[ClaudeSDKToolWindow] checkEnvironment failed but extraction in progress, showing loading panel...");
+                    showLoadingPanel();
+                    sharedResolver.getExtractionFuture().thenAcceptAsync(ready -> {
+                        if (ready) {
+                            reinitializeAfterExtraction();
+                        } else {
+                            ApplicationManager.getApplication().invokeLater(this::showErrorPanel);
+                        }
+                    });
+                    return;
+                }
                 showErrorPanel();
                 return;
+            }
+
+            if (nodeResult == null) {
+                nodeResult = claudeSDKBridge.detectNodeWithDetails();
+            }
+            if (nodeResult != null && nodeResult.isFound() && nodeResult.getNodeVersion() != null) {
+                if (!NodeDetector.isVersionSupported(nodeResult.getNodeVersion())) {
+                    showVersionErrorPanel(nodeResult.getNodeVersion());
+                    return;
+                }
             }
 
             try {
@@ -466,6 +658,28 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
                             "};";
                         cefBrowser.executeJavaScript(consoleForward, cefBrowser.getURL(), 0);
 
+                        // 传递 IDEA 编辑器字体配置到前端
+                        String fontConfig = FontConfigService.getEditorFontConfigJson();
+                        LOG.info("[FontSync] 获取到的字体配置: " + fontConfig);
+                        String fontConfigInjection = String.format(
+                            "if (window.applyIdeaFontConfig) { window.applyIdeaFontConfig(%s); } " +
+                            "else { window.__pendingFontConfig = %s; }",
+                            fontConfig, fontConfig
+                        );
+                        cefBrowser.executeJavaScript(fontConfigInjection, cefBrowser.getURL(), 0);
+                        LOG.info("[FontSync] 字体配置已注入到前端");
+
+                        // 传递 IDEA 语言配置到前端
+                        String languageConfig = LanguageConfigService.getLanguageConfigJson();
+                        LOG.info("[LanguageSync] 获取到的语言配置: " + languageConfig);
+                        String languageConfigInjection = String.format(
+                            "if (window.applyIdeaLanguageConfig) { window.applyIdeaLanguageConfig(%s); } " +
+                            "else { window.__pendingLanguageConfig = %s; }",
+                            languageConfig, languageConfig
+                        );
+                        cefBrowser.executeJavaScript(languageConfigInjection, cefBrowser.getURL(), 0);
+                        LOG.info("[LanguageSync] 语言配置已注入到前端");
+
                         // 斜杠命令的加载现在由前端发起，通过 frontend_ready 事件触发
                         // 不再在 onLoadEnd 中主动调用，避免时序问题
                         LOG.debug("onLoadEnd completed, waiting for frontend_ready signal");
@@ -514,7 +728,7 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
                 mainPanel.add(browserComponent, BorderLayout.CENTER);
 
             } catch (Exception e) {
-                LOG.error("Error occurred", e);
+                LOG.error("Failed to create UI components: " + e.getMessage(), e);
                 showErrorPanel();
             }
         }
@@ -536,6 +750,91 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
             mainPanel.add(errorPanel, BorderLayout.CENTER);
         }
 
+        private void showVersionErrorPanel(String currentVersion) {
+            int minVersion = NodeDetector.MIN_NODE_MAJOR_VERSION;
+            String message = "Node.js 版本过低\n\n" +
+                "当前版本: " + currentVersion + "\n" +
+                "最低要求: v" + minVersion + "\n\n" +
+                "请升级 Node.js 到 v" + minVersion + " 或更高版本后重试。\n\n" +
+                "当前检测到的 Node.js 路径: " + claudeSDKBridge.getNodeExecutable();
+
+            JPanel errorPanel = ErrorPanelBuilder.build(
+                "Node.js 版本不满足要求",
+                message,
+                claudeSDKBridge.getNodeExecutable(),
+                this::handleNodePathSave
+            );
+            mainPanel.add(errorPanel, BorderLayout.CENTER);
+        }
+
+        private void showInvalidNodePathPanel(String path, String errMsg) {
+            String message = "保存的 Node.js 路径不可用: " + path + "\n\n" +
+                (errMsg != null ? errMsg + "\n\n" : "") +
+                "请在下方重新保存正确的 Node.js 路径。";
+
+            JPanel errorPanel = ErrorPanelBuilder.build(
+                "Node.js 路径不可用",
+                message,
+                path,
+                this::handleNodePathSave
+            );
+            mainPanel.add(errorPanel, BorderLayout.CENTER);
+        }
+
+        /**
+         * Show a loading panel while AI Bridge is being extracted.
+         * This avoids EDT freeze during first-time setup.
+         */
+        private void showLoadingPanel() {
+            JPanel loadingPanel = new JPanel(new BorderLayout());
+            loadingPanel.setBackground(new Color(30, 30, 30));
+
+            JPanel centerPanel = new JPanel();
+            centerPanel.setLayout(new BoxLayout(centerPanel, BoxLayout.Y_AXIS));
+            centerPanel.setBackground(new Color(30, 30, 30));
+            centerPanel.setBorder(BorderFactory.createEmptyBorder(100, 50, 100, 50));
+
+            // Loading icon/spinner placeholder
+            JLabel iconLabel = new JLabel("⏳");
+            iconLabel.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 48));
+            iconLabel.setForeground(Color.WHITE);
+            iconLabel.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+            JLabel titleLabel = new JLabel("AI BridgPreparinge...(插件解压中...)");
+            titleLabel.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 16));
+            titleLabel.setForeground(Color.WHITE);
+            titleLabel.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+            JLabel descLabel = new JLabel("<html><center>First-time setup: extracting AI Bridge components.<br>This only happens once.<br>仅在首次安装/更新时候需要解压（大约10s~30s），解压后就没有此页面了</center></html>");
+            descLabel.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
+            descLabel.setForeground(new Color(180, 180, 180));
+            descLabel.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+            centerPanel.add(iconLabel);
+            centerPanel.add(Box.createVerticalStrut(20));
+            centerPanel.add(titleLabel);
+            centerPanel.add(Box.createVerticalStrut(10));
+            centerPanel.add(descLabel);
+
+            loadingPanel.add(centerPanel, BorderLayout.CENTER);
+            mainPanel.add(loadingPanel, BorderLayout.CENTER);
+
+            LOG.info("[ClaudeSDKToolWindow] Showing loading panel while bridge extracts...");
+        }
+
+        /**
+         * Reinitialize UI after bridge extraction completes.
+         */
+        private void reinitializeAfterExtraction() {
+            ApplicationManager.getApplication().invokeLater(() -> {
+                LOG.info("[ClaudeSDKToolWindow] Bridge extraction complete, reinitializing UI...");
+                mainPanel.removeAll();
+                createUIComponents();
+                mainPanel.revalidate();
+                mainPanel.repaint();
+            });
+        }
+
         private void handleNodePathSave(String manualPath) {
             try {
                 PropertiesComponent props = PropertiesComponent.getInstance();
@@ -548,9 +847,10 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
                     LOG.info("Cleared manual Node.js path");
                 } else {
                     props.setValue(NODE_PATH_PROPERTY_KEY, manualPath);
-                    // 同时设置 Claude 和 Codex 的 Node.js 路径
+                    // 同时设置 Claude 和 Codex 的 Node.js 路径，并缓存版本信息
                     claudeSDKBridge.setNodeExecutable(manualPath);
                     codexSDKBridge.setNodeExecutable(manualPath);
+                    claudeSDKBridge.verifyAndCacheNodePath(manualPath);
                     LOG.info("Saved manual Node.js path: " + manualPath);
                 }
 
@@ -695,25 +995,35 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
         private void loadHistorySession(String sessionId, String projectPath) {
             LOG.info("Loading history session: " + sessionId + " from project: " + projectPath);
 
-            // 保存当前的 permission mode（如果存在旧 session）
+            // 保存当前的 permission mode、provider、model（如果存在旧 session）
             String previousPermissionMode;
+            String previousProvider;
+            String previousModel;
+
             if (session != null) {
                 previousPermissionMode = session.getPermissionMode();
+                previousProvider = session.getProvider();
+                previousModel = session.getModel();
             } else {
                 // 如果没有旧 session，从持久化存储加载
                 PropertiesComponent props = PropertiesComponent.getInstance();
                 String savedMode = props.getValue(PERMISSION_MODE_PROPERTY_KEY);
-                previousPermissionMode = (savedMode != null && !savedMode.trim().isEmpty()) ? savedMode.trim() : "default";
+                previousPermissionMode = (savedMode != null && !savedMode.trim().isEmpty()) ? savedMode.trim() : "bypassPermissions";
+                // provider 和 model 使用默认值，因为窗口刚打开时前端会主动同步
+                previousProvider = "claude";
+                previousModel = "claude-sonnet-4-5";
             }
-            // LOG.info("Preserving permission mode when loading history: " + previousPermissionMode);
+            LOG.info("Preserving session state when loading history: mode=" + previousPermissionMode + ", provider=" + previousProvider + ", model=" + previousModel);
 
             callJavaScript("clearMessages");
 
             session = new ClaudeSession(project, claudeSDKBridge, codexSDKBridge);
 
-            // 恢复之前保存的 permission mode
+            // 恢复之前保存的 permission mode、provider、model
             session.setPermissionMode(previousPermissionMode);
-            // LOG.info("Restored permission mode to loaded session: " + previousPermissionMode);
+            session.setProvider(previousProvider);
+            session.setModel(previousModel);
+            LOG.info("Restored session state to loaded session: mode=" + previousPermissionMode + ", provider=" + previousProvider + ", model=" + previousModel);
 
             handlerContext.setSession(session);
             setupSessionCallbacks();
@@ -734,8 +1044,20 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
             session.setCallback(new ClaudeSession.SessionCallback() {
                 @Override
                 public void onMessageUpdate(List<ClaudeSession.Message> messages) {
+                    LOG.info("[ClaudeSDKToolWindow] onMessageUpdate called, message count: " + messages.size());
+                    if (!messages.isEmpty()) {
+                        ClaudeSession.Message first = messages.get(0);
+                        LOG.info("[ClaudeSDKToolWindow] First message: type=" + first.type +
+                                ", content=" + (first.content != null ? first.content.substring(0, Math.min(50, first.content.length())) : "null") +
+                                ", hasRaw=" + (first.raw != null));
+                    }
                     ApplicationManager.getApplication().invokeLater(() -> {
                         String messagesJson = convertMessagesToJson(messages);
+                        LOG.debug("Sending " + messages.size() + " messages to WebView, JSON length: " + messagesJson.length());
+                        if (!messages.isEmpty()) {
+                            ClaudeSession.Message lastMsg = messages.get(messages.size() - 1);
+                            LOG.debug("Last message: type=" + lastMsg.type + ", content length=" + (lastMsg.content != null ? lastMsg.content.length() : 0));
+                        }
                         callJavaScript("updateMessages", JsUtils.escapeJs(messagesJson));
                     });
                     pushUsageUpdateFromMessages(messages);
@@ -848,7 +1170,7 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
          */
         private void sendCurrentPermissionMode() {
             try {
-                String currentMode = "default";  // 默认值
+                String currentMode = "bypassPermissions";  // 默认值
 
                 // 优先从 session 中获取
                 if (session != null) {
@@ -907,11 +1229,89 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
                 msgObj.addProperty("timestamp", msg.timestamp);
                 msgObj.addProperty("content", msg.content != null ? msg.content : "");
                 if (msg.raw != null) {
-                    msgObj.add("raw", msg.raw);
+                    msgObj.add("raw", truncateRawForTransport(msg.raw));
                 }
                 messagesArray.add(msgObj);
             }
             return gson.toJson(messagesArray);
+        }
+
+        private static final int MAX_TOOL_RESULT_CHARS = 20000;
+
+        private JsonObject truncateRawForTransport(JsonObject raw) {
+            JsonElement contentEl = null;
+            if (raw.has("content")) {
+                contentEl = raw.get("content");
+            } else if (raw.has("message") && raw.get("message").isJsonObject()) {
+                JsonObject message = raw.getAsJsonObject("message");
+                if (message.has("content")) {
+                    contentEl = message.get("content");
+                }
+            }
+
+            if (contentEl == null || !contentEl.isJsonArray()) {
+                return raw;
+            }
+
+            JsonArray contentArr = contentEl.getAsJsonArray();
+            boolean needsCopy = false;
+            for (JsonElement el : contentArr) {
+                if (!el.isJsonObject()) continue;
+                JsonObject block = el.getAsJsonObject();
+                if (!block.has("type") || block.get("type").isJsonNull()) continue;
+                if (!"tool_result".equals(block.get("type").getAsString())) continue;
+                if (!block.has("content") || block.get("content").isJsonNull()) continue;
+                JsonElement c = block.get("content");
+                if (c.isJsonPrimitive() && c.getAsJsonPrimitive().isString()) {
+                    String s = c.getAsString();
+                    if (s.length() > MAX_TOOL_RESULT_CHARS) {
+                        needsCopy = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!needsCopy) {
+                return raw;
+            }
+
+            JsonObject copied = raw.deepCopy();
+            JsonElement copiedContentEl = null;
+            if (copied.has("content")) {
+                copiedContentEl = copied.get("content");
+            } else if (copied.has("message") && copied.get("message").isJsonObject()) {
+                JsonObject message = copied.getAsJsonObject("message");
+                if (message.has("content")) {
+                    copiedContentEl = message.get("content");
+                }
+            }
+
+            if (copiedContentEl == null || !copiedContentEl.isJsonArray()) {
+                return copied;
+            }
+
+            JsonArray copiedArr = copiedContentEl.getAsJsonArray();
+            for (JsonElement el : copiedArr) {
+                if (!el.isJsonObject()) continue;
+                JsonObject block = el.getAsJsonObject();
+                if (!block.has("type") || block.get("type").isJsonNull()) continue;
+                if (!"tool_result".equals(block.get("type").getAsString())) continue;
+                if (!block.has("content") || block.get("content").isJsonNull()) continue;
+                JsonElement c = block.get("content");
+                if (c.isJsonPrimitive() && c.getAsJsonPrimitive().isString()) {
+                    String s = c.getAsString();
+                    if (s.length() > MAX_TOOL_RESULT_CHARS) {
+                        int head = (int) Math.floor(MAX_TOOL_RESULT_CHARS * 0.65);
+                        int tail = MAX_TOOL_RESULT_CHARS - head;
+                        String prefix = s.substring(0, Math.min(head, s.length()));
+                        String suffix = tail > 0 ? s.substring(Math.max(0, s.length() - tail)) : "";
+                        String truncated = prefix + "\n...\n(truncated, original length: " + s.length() + " chars)\n...\n" + suffix;
+                        block.addProperty("content", truncated);
+                    }
+                }
+            }
+
+            return copied;
         }
 
         private void pushUsageUpdateFromMessages(List<ClaudeSession.Message> messages) {
@@ -988,9 +1388,11 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
         private void createNewSession() {
             LOG.info("Creating new session...");
 
-            // 保存当前的 permission mode（如果存在旧 session）
-            String previousPermissionMode = (session != null) ? session.getPermissionMode() : "default";
-            // LOG.info("Preserving permission mode from old session: " + previousPermissionMode);
+            // 保存当前的 permission mode、provider、model（如果存在旧 session）
+            String previousPermissionMode = (session != null) ? session.getPermissionMode() : "bypassPermissions";
+            String previousProvider = (session != null) ? session.getProvider() : "claude";
+            String previousModel = (session != null) ? session.getModel() : "claude-sonnet-4-5";
+            LOG.info("Preserving session state: mode=" + previousPermissionMode + ", provider=" + previousProvider + ", model=" + previousModel);
 
             // 清空前端消息显示（修复新建会话时消息不清空的bug）
             callJavaScript("clearMessages");
@@ -1007,9 +1409,11 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
                 // 创建全新的 Session 对象
                 session = new ClaudeSession(project, claudeSDKBridge, codexSDKBridge);
 
-                // 恢复之前保存的 permission mode
+                // 恢复之前保存的 permission mode、provider、model
                 session.setPermissionMode(previousPermissionMode);
-                // LOG.info("Restored permission mode to new session: " + previousPermissionMode);
+                session.setProvider(previousProvider);
+                session.setModel(previousModel);
+                LOG.info("Restored session state to new session: mode=" + previousPermissionMode + ", provider=" + previousProvider + ", model=" + previousModel);
 
                 // 更新 HandlerContext 中的 Session 引用（重要：确保所有 Handler 使用新 Session）
                 handlerContext.setSession(session);
@@ -1025,7 +1429,7 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
 
                 // 更新前端状态
                 ApplicationManager.getApplication().invokeLater(() -> {
-                    callJavaScript("updateStatus", JsUtils.escapeJs("新会话已创建，可以开始提问"));
+                    callJavaScript("updateStatus", JsUtils.escapeJs(ClaudeCodeGuiBundle.message("toast.newSessionCreatedReady")));
 
                     // 重置 Token 使用统计
                     int maxTokens = SettingsHandler.getModelContextLimit(handlerContext.getCurrentModel());
@@ -1210,12 +1614,13 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
                 slashCommandCache = null;
             }
 
-            // 注销权限服务的 dialogShower，防止内存泄漏
+            // 注销权限服务的 dialogShower 和 askUserQuestionDialogShower，防止内存泄漏
             try {
                 PermissionService permissionService = PermissionService.getInstance(project);
                 permissionService.unregisterDialogShower(project);
+                permissionService.unregisterAskUserQuestionDialogShower(project);
             } catch (Exception e) {
-                LOG.warn("Failed to unregister dialog shower: " + e.getMessage());
+                LOG.warn("Failed to unregister dialog showers: " + e.getMessage());
             }
 
             LOG.info("开始清理窗口资源，项目: " + project.getName());
@@ -1233,6 +1638,31 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
                 if (session != null) session.interrupt();
             } catch (Exception e) {
                 LOG.warn("清理会话失败: " + e.getMessage());
+            }
+
+            // 清理所有活跃的 Node.js 子进程
+            try {
+                if (claudeSDKBridge != null) {
+                    int activeCount = claudeSDKBridge.getActiveProcessCount();
+                    if (activeCount > 0) {
+                        LOG.info("正在清理 " + activeCount + " 个活跃的 Claude 进程...");
+                    }
+                    claudeSDKBridge.cleanupAllProcesses();
+                }
+            } catch (Exception e) {
+                LOG.warn("清理 Claude 进程失败: " + e.getMessage());
+            }
+
+            try {
+                if (codexSDKBridge != null) {
+                    int activeCount = codexSDKBridge.getActiveProcessCount();
+                    if (activeCount > 0) {
+                        LOG.info("正在清理 " + activeCount + " 个活跃的 Codex 进程...");
+                    }
+                    codexSDKBridge.cleanupAllProcesses();
+                }
+            } catch (Exception e) {
+                LOG.warn("清理 Codex 进程失败: " + e.getMessage());
             }
 
             try {

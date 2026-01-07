@@ -334,11 +334,36 @@
 }
 
 .info-value.command {
-    font-family: 'SF Mono', Monaco, 'Cascadia Code', 'Roboto Mono', Consolas, monospace;
+    font-family: var(--idea-editor-font-family, monospace);
     font-size: 12px;
     padding: 4px 8px;
     border-radius: 4px;
     background: var(--color-code-bg);
+}
+
+/* 状态区 */
+.status-section {
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border-primary);
+}
+
+.status-section .info-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    font-size: 13px;
+}
+
+.status-section .info-row:last-child {
+    margin-bottom: 0;
+}
+
+.status-section .status-value {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-weight: 500;
 }
 
 /* 标签区 */
@@ -633,7 +658,7 @@
 }
 
 .line-num {
-    font-family: 'SF Mono', Monaco, 'Cascadia Code', 'Roboto Mono', Consolas, monospace;
+    font-family: var(--idea-editor-font-family, monospace);
     font-size: 12px;
     line-height: 1.6;
     color: var(--vscode-editorLineNumber-foreground, var(--text-tertiary));
@@ -648,7 +673,7 @@
     border: none;
     background: transparent;
     color: var(--vscode-input-foreground, var(--text-primary));
-    font-family: 'SF Mono', Monaco, 'Cascadia Code', 'Roboto Mono', Consolas, monospace;
+    font-family: var(--idea-editor-font-family, monospace);
     font-size: 12px;
     line-height: 1.6;
     resize: none;
@@ -957,7 +982,7 @@
     padding: 2px 6px;
     background: var(--vscode-textCodeBlock-background, rgba(255, 255, 255, 0.1));
     border-radius: 3px;
-    font-family: 'SF Mono', Monaco, 'Cascadia Code', 'Roboto Mono', Consolas, monospace;
+    font-family: var(--idea-editor-font-family, monospace);
     font-size: 11px;
     color: var(--vscode-textPreformat-foreground, var(--text-primary));
 }

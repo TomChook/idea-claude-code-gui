@@ -30,10 +30,17 @@ interface BasicConfigSectionProps {
   onNodePathChange: (path: string) => void;
   onSaveNodePath: () => void;
   savingNodePath: boolean;
+  nodeVersion?: string | null;
+  minNodeVersion?: number;
   workingDirectory?: string;
   onWorkingDirectoryChange?: (dir: string) => void;
   onSaveWorkingDirectory?: () => void;
   savingWorkingDirectory?: boolean;
+  editorFontConfig?: {
+    fontFamily: string;
+    fontSize: number;
+    lineSpacing: number;
+  };
 }
 
 const BasicConfigSection = ({
@@ -45,12 +52,30 @@ const BasicConfigSection = ({
   onNodePathChange,
   onSaveNodePath,
   savingNodePath,
+  nodeVersion,
+  minNodeVersion = 18,
   workingDirectory = '',
   onWorkingDirectoryChange = () => {},
   onSaveWorkingDirectory = () => {},
   savingWorkingDirectory = false,
+  editorFontConfig,
 }: BasicConfigSectionProps) => {
   const { t, i18n } = useTranslation();
+
+  // 解析主版本号
+  const parseMajorVersion = (version: string | null | undefined): number => {
+    if (!version) return 0;
+    const versionStr = version.startsWith('v') ? version.substring(1) : version;
+    const dotIndex = versionStr.indexOf('.');
+    if (dotIndex > 0) {
+      return parseInt(versionStr.substring(0, dotIndex), 10) || 0;
+    }
+    return parseInt(versionStr, 10) || 0;
+  };
+
+  // 检查版本是否过低
+  const majorVersion = parseMajorVersion(nodeVersion);
+  const isVersionTooLow = nodeVersion && majorVersion > 0 && majorVersion < minNodeVersion;
 
   // 当前语言
   const currentLanguage = i18n.language || 'zh';
@@ -63,6 +88,7 @@ const BasicConfigSection = ({
     { value: 'hi', label: 'settings.basic.language.hindi' },
     { value: 'es', label: 'settings.basic.language.spanish' },
     { value: 'fr', label: 'settings.basic.language.french' },
+    { value: 'ja', label: 'settings.basic.language.japanese' },
   ];
 
   // 切换语言
@@ -164,12 +190,38 @@ const BasicConfigSection = ({
         </select>
       </div>
 
+      {/* IDEA 编辑器字体展示 - 只读 */}
+      <div className={styles.editorFontSection}>
+        <div className={styles.fieldHeader}>
+          <span className="codicon codicon-symbol-text" />
+          <span className={styles.fieldLabel}>{t('settings.basic.editorFont.label')}</span>
+        </div>
+        <div className={styles.fontInfoDisplay}>
+          {editorFontConfig?.fontFamily || '-'}
+        </div>
+        <small className={styles.formHint}>
+          <span className="codicon codicon-info" />
+          <span>{t('settings.basic.editorFont.hint')}</span>
+        </small>
+      </div>
+
       {/* Node.js 路径配置 */}
       <div className={styles.nodePathSection}>
         <div className={styles.fieldHeader}>
           <span className="codicon codicon-terminal" />
           <span className={styles.fieldLabel}>{t('settings.basic.nodePath.label')}</span>
+          {nodeVersion && (
+            <span className={`${styles.versionBadge} ${isVersionTooLow ? styles.versionBadgeError : styles.versionBadgeOk}`}>
+              {nodeVersion}
+            </span>
+          )}
         </div>
+        {isVersionTooLow && (
+          <div className={styles.versionWarning}>
+            <span className="codicon codicon-warning" />
+            {t('settings.basic.nodePath.versionTooLow', { minVersion: minNodeVersion })}
+          </div>
+        )}
         <div className={styles.nodePathInputWrapper}>
           <input
             type="text"

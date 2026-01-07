@@ -1,17 +1,18 @@
 package com.github.claudecodegui.handler;
 
 import com.github.claudecodegui.ClaudeSession;
-import com.github.claudecodegui.util.JsUtils;
+import com.github.claudecodegui.bridge.NodeDetector;
+import com.github.claudecodegui.notifications.ClaudeNotifier;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
+import com.intellij.openapi.project.Project;
 
 import javax.swing.*;
 import java.io.File;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -64,16 +65,26 @@ public class SessionHandler extends BaseMessageHandler {
     }
 
     /**
-     * 发送消息到 Claude
+     * Send message to Claude
      */
     private void handleSendMessage(String prompt) {
-        // long handlerStartTime = System.currentTimeMillis();
-        // LOG.info("[PERF][" + handlerStartTime + "] SessionHandler.handleSendMessage 开始处理");
+        String nodeVersion = context.getClaudeSDKBridge().getCachedNodeVersion();
+        if (nodeVersion == null) {
+            ApplicationManager.getApplication().invokeLater(() -> {
+                callJavaScript("addErrorMessage", escapeJs("未检测到有效的 Node.js 版本，请在设置中配置或重新打开工具窗口。"));
+            });
+            return;
+        }
+        if (!NodeDetector.isVersionSupported(nodeVersion)) {
+            int minVersion = NodeDetector.MIN_NODE_MAJOR_VERSION;
+            ApplicationManager.getApplication().invokeLater(() -> {
+                callJavaScript("addErrorMessage", escapeJs(
+                    "Node.js 版本过低 (" + nodeVersion + ")，插件需要 v" + minVersion + " 或更高版本才能正常运行。请在设置中配置正确的 Node.js 路径。"));
+            });
+            return;
+        }
 
         CompletableFuture.runAsync(() -> {
-            // long asyncStartTime = System.currentTimeMillis();
-            // LOG.info("[PERF][" + asyncStartTime + "] 异步线程开始执行，等待时间: " + (asyncStartTime - handlerStartTime) + "ms");
-
             String currentWorkingDir = determineWorkingDirectory();
             String previousCwd = context.getSession().getCwd();
 
@@ -82,18 +93,28 @@ public class SessionHandler extends BaseMessageHandler {
                 LOG.info("[SessionHandler] Updated working directory: " + currentWorkingDir);
             }
 
-            // 权限模式由用户通过 UI 设置，不在这里覆盖
-            // context.getSession().setPermissionMode("default");  // 已移除：保留用户设置的权限模式
+            // Capture project for use in async callbacks
+            var project = context.getProject();
+            if (project != null) {
+                ClaudeNotifier.setWaiting(project);
+            }
 
-            // long beforeSendTime = System.currentTimeMillis();
-            // LOG.info("[PERF][" + beforeSendTime + "] 准备调用 session.send()，准备耗时: " + (beforeSendTime - asyncStartTime) + "ms");
-
-            context.getSession().send(prompt).exceptionally(ex -> {
-                ApplicationManager.getApplication().invokeLater(() -> {
-                    callJavaScript("addErrorMessage", escapeJs("发送失败: " + ex.getMessage()));
+            context.getSession().send(prompt)
+                .thenRun(() -> {
+                    if (project != null) {
+                        ClaudeNotifier.showSuccess(project, "Task completed");
+                    }
+                })
+                .exceptionally(ex -> {
+                    LOG.error("Failed to send message", ex);
+                    if (project != null) {
+                        ClaudeNotifier.showError(project, "Task failed: " + ex.getMessage());
+                    }
+                    ApplicationManager.getApplication().invokeLater(() -> {
+                        callJavaScript("addErrorMessage", escapeJs("发送失败: " + ex.getMessage()));
+                    });
+                    return null;
                 });
-                return null;
-            });
         });
     }
 
@@ -133,9 +154,26 @@ public class SessionHandler extends BaseMessageHandler {
     }
 
     /**
-     * 发送带附件的消息到 Claude
+     * Send message with attachments to Claude
      */
     private void sendMessageWithAttachments(String prompt, List<ClaudeSession.Attachment> attachments) {
+        // Version check (consistent with handleSendMessage)
+        String nodeVersion = context.getClaudeSDKBridge().getCachedNodeVersion();
+        if (nodeVersion == null) {
+            ApplicationManager.getApplication().invokeLater(() -> {
+                callJavaScript("addErrorMessage", escapeJs("未检测到有效的 Node.js 版本，请在设置中配置或重新打开工具窗口。"));
+            });
+            return;
+        }
+        if (!NodeDetector.isVersionSupported(nodeVersion)) {
+            int minVersion = NodeDetector.MIN_NODE_MAJOR_VERSION;
+            ApplicationManager.getApplication().invokeLater(() -> {
+                callJavaScript("addErrorMessage", escapeJs(
+                    "Node.js 版本过低 (" + nodeVersion + ")，插件需要 v" + minVersion + " 或更高版本才能正常运行。请在设置中配置正确的 Node.js 路径。"));
+            });
+            return;
+        }
+
         CompletableFuture.runAsync(() -> {
             String currentWorkingDir = determineWorkingDirectory();
             String previousCwd = context.getSession().getCwd();
@@ -144,15 +182,28 @@ public class SessionHandler extends BaseMessageHandler {
                 LOG.info("[SessionHandler] Updated working directory: " + currentWorkingDir);
             }
 
-            // 权限模式由用户通过 UI 设置，不在这里覆盖
-            // context.getSession().setPermissionMode("default");  // 已移除：保留用户设置的权限模式
+            // Capture project for use in async callbacks
+            var project = context.getProject();
+            if (project != null) {
+                ClaudeNotifier.setWaiting(project);
+            }
 
-            context.getSession().send(prompt, attachments).exceptionally(ex -> {
-                ApplicationManager.getApplication().invokeLater(() -> {
-                    callJavaScript("addErrorMessage", escapeJs("发送失败: " + ex.getMessage()));
+            context.getSession().send(prompt, attachments)
+                .thenRun(() -> {
+                    if (project != null) {
+                        ClaudeNotifier.showSuccess(project, "Task completed");
+                    }
+                })
+                .exceptionally(ex -> {
+                    LOG.error("Failed to send message with attachments", ex);
+                    if (project != null) {
+                        ClaudeNotifier.showError(project, "Task failed: " + ex.getMessage());
+                    }
+                    ApplicationManager.getApplication().invokeLater(() -> {
+                        callJavaScript("addErrorMessage", escapeJs("发送失败: " + ex.getMessage()));
+                    });
+                    return null;
                 });
-                return null;
-            });
         });
     }
 

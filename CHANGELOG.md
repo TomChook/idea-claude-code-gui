@@ -1,18 +1,113 @@
-##### **12月26日（v0.1.0-beta7）**
+##### **2026年1月7日（v0.1.4）**
+
+English:
+- [x] Integrate Codex conversation functionality #codex
+- [x] Implement Codex environment variable key reading
+- [x] Implement Codex provider editing
+- [x] Implement Codex agent support
+- [x] Implement Codex usage statistics
+- [x] Implement Codex enhanced prompts (actually powered by Claude)
+- [x] Implement asynchronous extraction on first launch to prevent IDEA blocking
+- [x] Disable slash command periodic update to resolve abnormal API request issues
+
+中文:
+- [x] 适配Codex对话功能
+- [x] 实现Codex读取环境变量Key的功能
+- [x] 实现Codex供应商编辑
+- [x] 实现Codex智能体
+- [x] 实现Codex使用统计
+- [x] 实现Codex增强提示词（其实走的是Claude）
+- [x] 实现首次异步解压，防止阻塞IDEA
+- [x] 禁用斜杠指令定时更新功能，解决异常定时请求接口的问题
+
+##### **2026年1月5日（v0.1.4-beta7）**
+
+English:
+- [x] P1 (fix) Fix permission dialog rejection issue in proxy mode
+- [x] P1 (feat) Support official subscription-based login on macOS
+- [x] P2 (fix) Resolve some error messages
+
+中文:
+- [x] P1 (fix) 修复代理模式下权限弹窗被拒绝的问题
+- [x] P1 (feat) 适配Mac下官方订阅制登录的功能
+- [x] P2 (fix) 解决某些报错提示
+
+##### **2026年1月5日（v0.1.4-beta6）**
+
+English:
+- [x] P0 (bug) Fix permission dialog exception causing plugin black screen issue on Windows
+
+中文:
+- [x] P0（BUG）修复权限弹窗异常导致 Windows 下插件黑屏的问题
+
+##### **2026年1月4日（v0.1.4-beta5）**
+
+English:
+- [x] P0 (feat) Support asking questions from CLI login state (initial) #LaCreArthur
+- [x] P1 (feat) Auto-localization based on IDEA language settings
+- [x] P1 (improve) Refine localization text details
+- [x] P1 (feat) Add enable/disable toggle for MCP servers
+- [x] P1 (feat) Add /init and /review built-in slash commands
+- [x] P1 (perf) Optimize initial slash command loading logic
+- [x] P1 (style) Polish UI details
+- [x] P2 (feat) Support Ask User Question feature
+- [x] P3 (improve) Fallback UI font to editor font #gadfly3173
+
+中文:
+- [x] P0（feat）支持从 CLI 登录状态下进行提问的功能（初版） #LaCreArthur
+- [x] P1（feat）读取 IDEA 语言信息，自动本地化
+- [x] P1（improve）完善本地化文案细节
+- [x] P1（feat）MCP 服务器支持开启/关闭功能
+- [x] P1（feat）新增 /init 和 /review 斜杠内置命令
+- [x] P1（perf）优化首次加载斜杠指令逻辑
+- [x] P1（style）优化部分 UI 细节
+- [x] P2（feat）适配 Ask User Question 功能
+- [x] P3（improve）UI 字体回落至编辑器字体 #gadfly3173
+
+##### **2026年1月2日（v0.1.4-beta3）**
+
+- [x] P0（feat）实现初版Agent智能体功能（提示词注入）
+- [x] P1（fix）修复进入到历史记录再回来页面对话异常问题 #ｓｕ＇ｑｉａｎｇ
+- [x] P2（fix）修复文件引用标签显示不存在文件夹的问题 #ｓｕ＇ｑｉａｎｇ
+- [x] P2（feat）完善node版本检查 #gadfly3173
+
+##### **2026年1月1日（v0.1.4-beta2）**
+
+- [x] P0（feat）添加强化提示功能 #xiexiaofei
+- [x] P1（feat）支持艾特多个文件的
+- [x] P1（feat）优化选中文案提示词，解决AI识别不稳定的问题
+- [x] P2（fix）修复删除会话后仍显示已删除会话的问题 #ｓｕ＇ｑｉａｎｇ
+- [x] P2（feat）取消用户发送信息MD渲染，取消默认删除换行空格
+- [x] P2（feat）增加当前字体信息展示功能
+- [x] P2（feat）增加供应商设置JSON-格式化按钮
+- [x] P3（fix）解决下拉列表点击不了的问题（PR#110产生的小问题）
+
+##### **12月31日（v0.1.4-beta1）**
+
+- [x] P1（feat）增加读取IDE字体设置
+- [x] P2（feat）显示mcp服务连接状态 #gadfly3173e
+- [x] P3（fix）增加用户提问问题上下折叠功能（在长度超过7行触发）
+- [x] P3（UI）优化部分UI展示效果
+
+##### **12月30日（v0.1.3）**
+
+- [x] P1（fix）完善异常情况下的错误提醒
+
+##### **12月26日（v0.1.2-beta7）**
 
 - [x] P0（feat）默认增加CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC为"1"，降低遥测等问题
 - [x] P1（fix）减少无法操作思考模式的问题
 - [x] P1（fix）减少某些情况下一直重复编辑的问题
 - [x] P3（UI）优化输入框更多功能弹窗UI触发区域
 
-##### **12月25日（v0.1.0-beta6）**
+##### **12月25日（v0.1.2-beta6）**
 
 - [x] P1（ui）将模式切换入口放到最外层
 - [x] P1（feat）修复输入法组合输入渲染残留问题 #gadfly3173e
 - [x] P2（BUG）修复主动思考按钮无法点击问题
 - [x] P3（UX）优化三级菜单弹窗交互效果
 
-##### **12月25日（v0.1.0-beta5）**
+##### **12月25日（v0.1.2-beta5）**
 
 - [x] P0（fix）优化性能，解决输入框输入卡顿的问题（6000+对话也不卡）
 - [x] P1（feat）增加主动思考配置入口
@@ -21,27 +116,27 @@
 - [x] P2（fix）再次优化代码，降低权限弹窗弹到其他窗口的概率
 - [x] P2（fix）完善工具过程展示（之前默认全展示为成功，现在会有过程）#gadfly3173e
 
-##### **12月25日（v0.1.0-beta4）**
+##### **12月25日（v0.1.2-beta4）**
 
 - [x] P0（BUG）修复某些情况下，AI无法写入编辑的问题
 - [x] P2（fix）优化提示词，解决#Lxxx-xxx 类型引入无法被AI准确理解的问题
 - [x] P2（feat）实现模式切换持久化存储（不会随编辑器关闭而重置）
 - [x] P3（feat）实现代码块区域复制功能
 
-##### **12月24日（v0.1.0-beta3）**
+##### **12月24日（v0.1.2-beta3）**
 
 - [x] P0（feat）实现Claude Code 模式切换功能（包括全自动权限模式）
 - [x] P1（UI）优化了输入框底部按钮区域交互样式
 - [x] P3（UI）优化了代码块展示样式
 
-##### **12月23日（v0.1.0-beta2）**
+##### **12月23日（v0.1.2-beta2）**
 
 - [x] P0（BUG）解决斜杠指令无法弹出的问题
 - [x] P3（UI）增加90%字体的设置样式
 - [x] P3（UI）优化历史对话记录样式间距过大问题（统一为对话过程中那种紧凑样式）
 - [x] P3（UI）修复亮色模式下某些样式问题
 
-##### **12月21日（v0.1.0）**
+##### **12月21日（v0.1.2）**
 
 - [x] 增加字体缩放功能
 - [x] 增加DIFF对比功能
@@ -50,14 +145,14 @@
 - [x] 增加根据标题搜索历史记录功能
 - [x] 修复 alwaysThinkingEnabled 失效问题
 
-##### **12月18日（v0.1.0-beta4）**
+##### **12月18日（v0.1.1-beta4）**
 
 - [x] 解决 开启多个IDEA终端，权限弹窗 异常问题
 - [x] 支持消息导出功能 #hpstream
 - [x] 修复删除历史记录的某个小bug
 - [x] 整体优化部分逻辑代码 #gadfly3173e
 
-##### **12月11日（v0.1.0）**
+##### **12月11日（v0.1.1）**
 
 - [x] P0（feat）实现当前打开的文件路径（将当前打开的文件信息默认发送给AI）
 - [x] P0（feat）实现国际化功能

@@ -58,6 +58,11 @@ interface Window {
   addErrorMessage?: (message: string) => void;
 
   /**
+   * Add single history message (used for Codex session loading)
+   */
+  addHistoryMessage?: (message: any) => void;
+
+  /**
    * Add toast notification (called from backend)
    */
   addToast?: (message: string, type: 'success' | 'error' | 'warning' | 'info') => void;
@@ -95,6 +100,11 @@ interface Window {
   showPermissionDialog?: (json: string) => void;
 
   /**
+   * Show AskUserQuestion dialog
+   */
+  showAskUserQuestionDialog?: (json: string) => void;
+
+  /**
    * Add selection info (file and line numbers) - 自动监听，只更新 ContextBar
    */
   addSelectionInfo?: (selectionInfo: string) => void;
@@ -128,6 +138,13 @@ interface Window {
    * Update MCP servers list
    */
   updateMcpServers?: (json: string) => void;
+
+  /**
+   * Update MCP server connection status
+   */
+  updateMcpServerStatus?: (json: string) => void;
+
+  mcpServerToggled?: (json: string) => void;
 
   /**
    * Update providers list
@@ -205,4 +222,87 @@ interface Window {
    * Pending slash commands payload before provider initialization
    */
   __pendingSlashCommands?: string;
+
+  /**
+   * Apply IDEA editor font configuration (called from Java backend)
+   * @param config Font configuration object containing fontFamily, fontSize, lineSpacing, fallbackFonts
+   */
+  applyIdeaFontConfig?: (config: {
+    fontFamily: string;
+    fontSize: number;
+    lineSpacing: number;
+    fallbackFonts?: string[];
+  }) => void;
+
+  /**
+   * Pending font config before applyIdeaFontConfig is registered
+   */
+  __pendingFontConfig?: {
+    fontFamily: string;
+    fontSize: number;
+    lineSpacing: number;
+    fallbackFonts?: string[];
+  };
+
+  /**
+   * Apply IDEA language configuration (called from Java backend)
+   * @param config Language configuration object containing language code and IDEA locale
+   */
+  applyIdeaLanguageConfig?: (config: {
+    language: string;
+    ideaLocale?: string;
+  }) => void;
+
+  /**
+   * Pending language config before applyIdeaLanguageConfig is registered
+   */
+  __pendingLanguageConfig?: {
+    language: string;
+    ideaLocale?: string;
+  };
+
+  /**
+   * Update enhanced prompt result (for prompt enhancer feature)
+   */
+  updateEnhancedPrompt?: (result: string) => void;
+
+  /**
+   * Editor font config received callback - 接收 IDEA 编辑器字体配置
+   */
+  onEditorFontConfigReceived?: (json: string) => void;
+
+  /**
+   * Update agents list
+   */
+  updateAgents?: (json: string) => void;
+
+  /**
+   * Agent operation result callback
+   */
+  agentOperationResult?: (json: string) => void;
+
+  /**
+   * Selected agent received callback - 初始化时接收当前选中的智能体
+   */
+  onSelectedAgentReceived?: (json: string) => void;
+
+  /**
+   * Selected agent changed callback - 选择智能体后的回调
+   */
+  onSelectedAgentChanged?: (json: string) => void;
+
+  /**
+   * Update Codex providers list
+   */
+  updateCodexProviders?: (json: string) => void;
+
+  /**
+   * Update active Codex provider
+   */
+  updateActiveCodexProvider?: (json: string) => void;
+
+  /**
+   * Update current Codex config (from ~/.codex/)
+   */
+  updateCurrentCodexConfig?: (json: string) => void;
 }

@@ -7,6 +7,10 @@ import com.google.gson.JsonObject;
 import com.intellij.openapi.diagnostic.Logger;
 import com.github.claudecodegui.permission.PermissionManager;
 import com.github.claudecodegui.permission.PermissionRequest;
+import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
+import com.github.claudecodegui.provider.codex.CodexSDKBridge;
+import com.github.claudecodegui.session.ClaudeMessageHandler;
+import com.github.claudecodegui.session.CodexMessageHandler;
 import com.github.claudecodegui.util.EditorFileUtils;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.project.Project;
@@ -27,26 +31,20 @@ public class ClaudeSession {
 
     private static final Logger LOG = Logger.getInstance(ClaudeSession.class);
     private final Gson gson = new Gson();
-
-    // 会话标识
-    private String sessionId;
-    private String channelId;
-
-    // 会话状态
-    private boolean busy = false;
-    private boolean loading = false;
-    private String error = null;
-
-    // 消息历史
-    private final List<Message> messages = new ArrayList<>();
-
-    // 会话元数据
-    private String summary = null;
-    private long lastModifiedTime = System.currentTimeMillis();
-    private String cwd = null;
-
-    // IDEA 项目引用（用于获取打开的文件）
     private final Project project;
+
+    // 会话状态管理器
+    private final com.github.claudecodegui.session.SessionState state;
+
+    // 消息处理器
+    private final com.github.claudecodegui.session.MessageParser messageParser;
+    private final com.github.claudecodegui.session.MessageMerger messageMerger;
+
+    // 上下文收集器
+    private final com.github.claudecodegui.session.EditorContextCollector contextCollector;
+
+    // 回调处理器
+    private final com.github.claudecodegui.session.CallbackHandler callbackHandler;
 
     // SDK 桥接
     private final ClaudeSDKBridge claudeSDKBridge;
@@ -54,18 +52,6 @@ public class ClaudeSession {
 
     // 权限管理
     private final PermissionManager permissionManager = new PermissionManager();
-
-    // 权限模式（传递给SDK）
-    private String permissionMode = "default";
-
-    // 模型名称（传递给SDK）
-    private String model = "claude-sonnet-4-5";
-
-    // AI 提供商（claude 或 codex）
-    private String provider = "claude";
-
-    // 斜杠命令列表（从 SDK 获取）
-    private List<String> slashCommands = new ArrayList<>();
 
     /**
      * 消息类
@@ -104,67 +90,70 @@ public class ClaudeSession {
         void onSlashCommandsReceived(List<String> slashCommands);
     }
 
-    private SessionCallback callback;
-
     public ClaudeSession(Project project, ClaudeSDKBridge claudeSDKBridge, CodexSDKBridge codexSDKBridge) {
         this.project = project;
         this.claudeSDKBridge = claudeSDKBridge;
         this.codexSDKBridge = codexSDKBridge;
 
+        // 初始化管理器
+        this.state = new com.github.claudecodegui.session.SessionState();
+        this.messageParser = new com.github.claudecodegui.session.MessageParser();
+        this.messageMerger = new com.github.claudecodegui.session.MessageMerger();
+        this.contextCollector = new com.github.claudecodegui.session.EditorContextCollector(project);
+        this.callbackHandler = new com.github.claudecodegui.session.CallbackHandler();
+
         // 设置权限管理器回调
         permissionManager.setOnPermissionRequestedCallback(request -> {
-            if (callback != null) {
-                callback.onPermissionRequested(request);
-            }
+            callbackHandler.notifyPermissionRequested(request);
         });
     }
 
     public void setCallback(SessionCallback callback) {
-        this.callback = callback;
+        callbackHandler.setCallback(callback);
     }
 
-    // Getters
+    // Getters - 委托给 SessionState
     public String getSessionId() {
-        return sessionId;
+        return state.getSessionId();
     }
 
     public String getChannelId() {
-        return channelId;
+        return state.getChannelId();
     }
 
     public boolean isBusy() {
-        return busy;
+        return state.isBusy();
     }
 
     public boolean isLoading() {
-        return loading;
+        return state.isLoading();
     }
 
     public String getError() {
-        return error;
+        return state.getError();
     }
 
     public List<Message> getMessages() {
-        return new ArrayList<>(messages);
+        return state.getMessages();
     }
 
     public String getSummary() {
-        return summary;
+        return state.getSummary();
     }
 
     public long getLastModifiedTime() {
-        return lastModifiedTime;
+        return state.getLastModifiedTime();
     }
 
     /**
      * 设置会话ID和工作目录（用于恢复会话）
      */
     public void setSessionInfo(String sessionId, String cwd) {
-        this.sessionId = sessionId;
+        state.setSessionId(sessionId);
         if (cwd != null) {
             setCwd(cwd);
         } else {
-            this.cwd = null;
+            state.setCwd(null);
         }
     }
 
@@ -172,14 +161,14 @@ public class ClaudeSession {
      * 获取当前工作目录
      */
     public String getCwd() {
-        return cwd;
+        return state.getCwd();
     }
 
     /**
      * 设置工作目录
      */
     public void setCwd(String cwd) {
-        this.cwd = cwd;
+        state.setCwd(cwd);
         LOG.info("Working directory updated to: " + cwd);
     }
 
@@ -188,27 +177,32 @@ public class ClaudeSession {
      * 如果已有 channelId 则复用，否则创建新的
      */
     public CompletableFuture<String> launchClaude() {
-        if (channelId != null) {
-            return CompletableFuture.completedFuture(channelId);
+        if (state.getChannelId() != null) {
+            return CompletableFuture.completedFuture(state.getChannelId());
         }
 
-        this.error = null;
-        this.channelId = UUID.randomUUID().toString();
+        state.setError(null);
+        state.setChannelId(UUID.randomUUID().toString());
 
         return CompletableFuture.supplyAsync(() -> {
             try {
                 // 检查并清理错误的 sessionId（如果是路径而不是 UUID）
-                if (sessionId != null && (sessionId.contains("/") || sessionId.contains("\\"))) {
-                    LOG.warn("sessionId looks like a path, resetting: " + sessionId);
-                    sessionId = null;
+                String currentSessionId = state.getSessionId();
+                if (currentSessionId != null && (currentSessionId.contains("/") || currentSessionId.contains("\\"))) {
+                    LOG.warn("sessionId looks like a path, resetting: " + currentSessionId);
+                    state.setSessionId(null);
+                    currentSessionId = null;
                 }
 
                 // 根据 provider 选择 SDK
                 JsonObject result;
-                if ("codex".equals(provider)) {
-                    result = codexSDKBridge.launchChannel(channelId, sessionId, cwd);
+                String currentProvider = state.getProvider();
+                String currentChannelId = state.getChannelId();
+                String currentCwd = state.getCwd();
+                if ("codex".equals(currentProvider)) {
+                    result = codexSDKBridge.launchChannel(currentChannelId, currentSessionId, currentCwd);
                 } else {
-                    result = claudeSDKBridge.launchChannel(channelId, sessionId, cwd);
+                    result = claudeSDKBridge.launchChannel(currentChannelId, currentSessionId, currentCwd);
                 }
 
                 // 检查 sessionId 是否存在且不为 null
@@ -216,19 +210,17 @@ public class ClaudeSession {
                     String newSessionId = result.get("sessionId").getAsString();
                     // 验证 sessionId 格式（应该是 UUID 格式）
                     if (!newSessionId.contains("/") && !newSessionId.contains("\\")) {
-                        this.sessionId = newSessionId;
-                        if (callback != null) {
-                            callback.onSessionIdReceived(sessionId);
-                        }
+                        state.setSessionId(newSessionId);
+                        callbackHandler.notifySessionIdReceived(newSessionId);
                     } else {
                         LOG.warn("Ignoring invalid sessionId: " + newSessionId);
                     }
                 }
 
-                return channelId;
+                return currentChannelId;
             } catch (Exception e) {
-                this.error = e.getMessage();
-                this.channelId = null;
+                state.setError(e.getMessage());
+                state.setChannelId(null);
                 updateState();
                 throw new RuntimeException("Failed to launch: " + e.getMessage(), e);
             }
@@ -239,8 +231,8 @@ public class ClaudeSession {
                   String timeoutMsg = "启动 Channel 超时（" +
                       com.github.claudecodegui.config.TimeoutConfig.QUICK_OPERATION_TIMEOUT + "秒），请重试";
                   LOG.warn(timeoutMsg);
-                  this.error = timeoutMsg;
-                  this.channelId = null;
+                  state.setError(timeoutMsg);
+                  state.setChannelId(null);
                   updateState();
                   throw new RuntimeException(timeoutMsg);
               }
@@ -257,476 +249,342 @@ public class ClaudeSession {
 
     /**
      * 发送消息（支持附件）
+     * 英文：Send message with attachments support
+     * 解释：发送消息给AI，带上图片等附件
      */
     public CompletableFuture<Void> send(String input, List<Attachment> attachments) {
-        // long sendStartTime = System.currentTimeMillis();
-        // LOG.info("[PERF][" + sendStartTime + "] ClaudeSession.send() 开始执行");
-
-        // 规范化用户文本
+        // 第1步：准备用户消息
+        // Step 1: Prepare user message
+        // 解释：把用户说的话和图片整理好
         String normalizedInput = (input != null) ? input.trim() : "";
-        // 添加用户消息到历史
-        Message userMessage = new Message(Message.Type.USER, normalizedInput);
-        try {
-            if (attachments != null && !attachments.isEmpty()) {
-                com.google.gson.JsonArray contentArr = new com.google.gson.JsonArray();
+        Message userMessage = buildUserMessage(normalizedInput, attachments);
 
-                // 添加图片块（使用与 claude-code 相同的格式，包含完整 base64 数据）
-                for (Attachment att : attachments) {
-                    if (att == null) continue;
-                    String mt = (att.mediaType != null) ? att.mediaType : "";
-                    if (mt.startsWith("image/") && att.data != null) {
-                        // 图片块格式：{ type: "image", source: { type: "base64", media_type: "...", data: "..." } }
-                        com.google.gson.JsonObject imageBlock = new com.google.gson.JsonObject();
-                        imageBlock.addProperty("type", "image");
-                        com.google.gson.JsonObject source = new com.google.gson.JsonObject();
-                        source.addProperty("type", "base64");
-                        source.addProperty("media_type", mt);
-                        source.addProperty("data", att.data);
-                        imageBlock.add("source", source);
-                        contentArr.add(imageBlock);
-                    }
-                }
+        // 第2步：更新会话状态
+        // Step 2: Update session state
+        // 解释：把消息存起来，更新状态
+        updateSessionStateForSend(userMessage, normalizedInput);
 
-                // 当用户未输入文本时，提供一个占位说明
-                String userDisplayText = normalizedInput;
-                if (userDisplayText.isEmpty()) {
-                    int imageCount = 0;
-                    java.util.List<String> names = new java.util.ArrayList<>();
-                    for (Attachment att : attachments) {
-                        if (att != null && att.fileName != null && !att.fileName.isEmpty()) {
-                            names.add(att.fileName);
-                        }
-                        String mt = (att != null && att.mediaType != null) ? att.mediaType : "";
-                        if (mt.startsWith("image/")) {
-                            imageCount++;
-                        }
-                    }
-                    String nameSummary;
-                    if (names.isEmpty()) {
-                        nameSummary = imageCount > 0 ? (imageCount + " 张图片") : (attachments.size() + " 个附件");
-                    } else {
-                        if (names.size() > 3) {
-                            nameSummary = String.join(", ", names.subList(0, 3)) + " 等";
-                        } else {
-                            nameSummary = String.join(", ", names);
-                        }
-                    }
-                    userDisplayText = "已上传附件: " + nameSummary;
-                }
-
-                // 添加文本块
-                com.google.gson.JsonObject textBlock = new com.google.gson.JsonObject();
-                textBlock.addProperty("type", "text");
-                textBlock.addProperty("text", userDisplayText);
-                contentArr.add(textBlock);
-
-                com.google.gson.JsonObject messageObj = new com.google.gson.JsonObject();
-                messageObj.add("content", contentArr);
-                com.google.gson.JsonObject rawUser = new com.google.gson.JsonObject();
-                rawUser.add("message", messageObj);
-                userMessage.raw = rawUser;
-                userMessage.content = userDisplayText;
-            }
-        } catch (Exception e) {
-            LOG.warn("Failed to attach raw image blocks: " + e.getMessage());
-        }
-        messages.add(userMessage);
-        notifyMessageUpdate();
-
-        // 更新摘要（第一条消息）
-        if (summary == null) {
-            String baseSummary = (userMessage.content != null && !userMessage.content.isEmpty())
-                ? userMessage.content
-                : normalizedInput;
-            summary = baseSummary.length() > 45 ? baseSummary.substring(0, 45) + "..." : baseSummary;
-        }
-
-        this.lastModifiedTime = System.currentTimeMillis();
-        this.error = null;  // 清除之前的错误状态，避免重复显示
-        this.busy = true;
-        this.loading = true;  // 设置 loading 状态，前端显示"Claude 正在思考"
-        updateState();
-
-        // long beforeLaunchTime = System.currentTimeMillis();
-        // LOG.info("[PERF][" + beforeLaunchTime + "] 用户消息处理完成，准备 launchClaude()，耗时: " + (beforeLaunchTime - sendStartTime) + "ms");
-
-        return launchClaude().thenCompose(chId -> {
-            // long afterLaunchTime = System.currentTimeMillis();
-            // LOG.info("[PERF][" + afterLaunchTime + "] launchClaude() 完成，耗时: " + (afterLaunchTime - beforeLaunchTime) + "ms");
-
-            // 使用 ReadAction.nonBlocking() 在后台线程中安全地获取文件信息
-            CompletableFuture<JsonObject> fileInfoFuture = new CompletableFuture<>();
-
-            // long beforeFileInfoTime = System.currentTimeMillis();
-            // LOG.info("[PERF][" + beforeFileInfoTime + "] 开始获取文件信息");
-
-            ReadAction
-                .nonBlocking(() -> {
-                    try {
-                        // 在后台线程中获取当前打开的文件信息（这是读操作，不会修改数据）
-                        String activeFile = EditorFileUtils.getCurrentActiveFile(project);
-                        List<String> allOpenedFiles = EditorFileUtils.getOpenedFiles(project);
-                        Map<String, Object> selectionInfo = EditorFileUtils.getSelectedCodeInfo(project);
-
-                        // 构建 openedFiles 对象，区分激活文件和其他文件
-                        JsonObject openedFilesJson = new JsonObject();
-                        if (activeFile != null) {
-                            openedFilesJson.addProperty("active", activeFile);
-                            LOG.debug("Current active file: " + activeFile);
-
-                            // 如果有选中的代码，添加选中信息
-                            if (selectionInfo != null) {
-                                JsonObject selectionJson = new JsonObject();
-                                selectionJson.addProperty("startLine", (Integer) selectionInfo.get("startLine"));
-                                selectionJson.addProperty("endLine", (Integer) selectionInfo.get("endLine"));
-                                selectionJson.addProperty("selectedText", (String) selectionInfo.get("selectedText"));
-                                openedFilesJson.add("selection", selectionJson);
-                                LOG.debug("Code selection detected: lines " +
-                                    selectionInfo.get("startLine") + "-" + selectionInfo.get("endLine"));
-                            }
-                        }
-
-                        // 其他打开的文件（排除激活文件）
-                        JsonArray othersArray = new JsonArray();
-                        for (String file : allOpenedFiles) {
-                            if (!file.equals(activeFile)) {
-                                othersArray.add(file);
-                            }
-                        }
-                        if (othersArray.size() > 0) {
-                            openedFilesJson.add("others", othersArray);
-                            LOG.debug("Other opened files count: " + othersArray.size());
-                        }
-
-                        return openedFilesJson;
-                    } catch (Exception e) {
-                        LOG.warn("Failed to get file info: " + e.getMessage());
-                        // 返回空对象，不影响主流程
-                        return new JsonObject();
-                    }
-                })
-                .finishOnUiThread(com.intellij.openapi.application.ModalityState.defaultModalityState(), openedFilesJson -> {
-                    // 文件信息获取完成，继续执行
-                    // long afterFileInfoTime = System.currentTimeMillis();
-                    // LOG.info("[PERF][" + afterFileInfoTime + "] 文件信息获取完成，耗时: " + (afterFileInfoTime - beforeFileInfoTime) + "ms");
-                    fileInfoFuture.complete(openedFilesJson);
-                })
-                .submit(AppExecutorUtil.getAppExecutorService());
-
-            return fileInfoFuture.thenCompose(openedFilesJson -> {
-            // long beforeSdkCallTime = System.currentTimeMillis();
-            // LOG.info("[PERF][" + beforeSdkCallTime + "] 准备调用 SDK sendMessage()");
-
-            // 根据 provider 选择 SDK
-            CompletableFuture<Void> sendFuture;
-            if ("codex".equals(provider)) {
-                sendFuture = codexSDKBridge.sendMessage(
-                    chId,
-                    normalizedInput,
-                    sessionId,  // 传递当前 sessionId
-                    cwd,        // 传递工作目录
-                    attachments,
-                    permissionMode, // 传递权限模式
-                    model,      // 传递模型
-                    new CodexSDKBridge.MessageCallback() {
-                    private final StringBuilder assistantContent = new StringBuilder();
-                    private Message currentAssistantMessage = null;
-
-                    @Override
-                    public void onMessage(String type, String content) {
-                        // Codex 的简化处理（主要是 content_delta）
-                        if ("content_delta".equals(type)) {
-                            assistantContent.append(content);
-
-                            if (currentAssistantMessage == null) {
-                                currentAssistantMessage = new Message(Message.Type.ASSISTANT, assistantContent.toString());
-                                messages.add(currentAssistantMessage);
-                            } else {
-                                currentAssistantMessage.content = assistantContent.toString();
-                            }
-
-                            notifyMessageUpdate();
-                        } else if ("message_end".equals(type)) {
-                            busy = false;
-                            loading = false;
-                            updateState();
-                            LOG.debug("Codex message end received");
-                        }
-                    }
-
-                    @Override
-                    public void onError(String error) {
-                        ClaudeSession.this.error = error;
-                        busy = false;
-                        loading = false;
-                        Message errorMessage = new Message(Message.Type.ERROR, error);
-                        messages.add(errorMessage);
-                        notifyMessageUpdate();
-                        updateState();
-                    }
-
-                    @Override
-                    public void onComplete(CodexSDKBridge.SDKResult result) {
-                        busy = false;
-                        loading = false;
-                        lastModifiedTime = System.currentTimeMillis();
-                        updateState();
-                    }
-                }).thenApply(result -> (Void) null);
-            } else {
-                sendFuture = claudeSDKBridge.sendMessage(
-                    chId,
-                    normalizedInput,
-                    sessionId,  // 传递当前 sessionId
-                    cwd,        // 传递工作目录
-                    attachments,
-                    permissionMode, // 传递权限模式
-                    model,      // 传递模型
-                    openedFilesJson, // 传递打开的文件信息（包含激活文件和其他文件）
-                    new ClaudeSDKBridge.MessageCallback() {
-                private final StringBuilder assistantContent = new StringBuilder();
-                private Message currentAssistantMessage = null;
-                private boolean isThinking = false;
-
-                @Override
-                public void onMessage(String type, String content) {
-                    // 处理完整的原始消息（从 [MESSAGE] 输出）
-                    if ("assistant".equals(type) && content.startsWith("{")) {
-                        try {
-                            // 解析完整的 JSON 消息
-                            JsonObject messageJson = gson.fromJson(content, JsonObject.class);
-                            JsonObject previousRaw = currentAssistantMessage != null ? currentAssistantMessage.raw : null;
-                            JsonObject mergedRaw = mergeAssistantMessage(previousRaw, messageJson);
-
-                            if (currentAssistantMessage == null) {
-                                currentAssistantMessage = new Message(Message.Type.ASSISTANT, "", mergedRaw);
-                                messages.add(currentAssistantMessage);
-                            } else {
-                                currentAssistantMessage.raw = mergedRaw;
-                            }
-
-                            String aggregatedText = extractMessageContent(mergedRaw);
-                            assistantContent.setLength(0);
-                            if (aggregatedText != null) {
-                                assistantContent.append(aggregatedText);
-                            }
-                            currentAssistantMessage.content = assistantContent.toString();
-                            currentAssistantMessage.raw = mergedRaw;
-                            notifyMessageUpdate();
-                        } catch (Exception e) {
-                            LOG.warn("Failed to parse assistant message JSON: " + e.getMessage());
-                        }
-                    } else if ("thinking".equals(type)) {
-                        // 处理思考过程
-                        if (!isThinking) {
-                            isThinking = true;
-                            // 通知前端开始思考
-                            if (callback != null) {
-                                callback.onThinkingStatusChanged(true);
-                            }
-                            LOG.debug("Thinking started");
-                        }
-                    } else if ("content".equals(type) || "content_delta".equals(type)) {
-                        // 处理流式内容片段（content 向后兼容，content_delta 用于图片消息流式响应）
-                        // 如果之前在思考，现在开始输出内容，说明思考完成
-                        if (isThinking) {
-                            isThinking = false;
-                            if (callback != null) {
-                                callback.onThinkingStatusChanged(false);
-                            }
-                            LOG.debug("Thinking completed");
-                        }
-
-                        assistantContent.append(content);
-
-                        if (currentAssistantMessage == null) {
-                            currentAssistantMessage = new Message(Message.Type.ASSISTANT, assistantContent.toString());
-                            messages.add(currentAssistantMessage);
-                        } else {
-                            currentAssistantMessage.content = assistantContent.toString();
-                        }
-
-                        notifyMessageUpdate();
-                    } else if ("session_id".equals(type)) {
-                        // 捕获并保存 session_id
-                        ClaudeSession.this.sessionId = content;
-                        if (callback != null) {
-                            callback.onSessionIdReceived(content);
-                        }
-                        LOG.info("Captured session ID: " + content);
-                    } else if ("tool_result".equals(type) && content.startsWith("{")) {
-                        // 实时处理工具调用结果
-                        // 将 tool_result 添加到消息列表中，前端可以立即更新工具状态
-                        try {
-                            JsonObject toolResultBlock = gson.fromJson(content, JsonObject.class);
-                            String toolUseId = toolResultBlock.has("tool_use_id")
-                                ? toolResultBlock.get("tool_use_id").getAsString()
-                                : null;
-
-                            if (toolUseId != null) {
-                                // 构造包含 tool_result 的 user 消息
-                                JsonArray contentArray = new JsonArray();
-                                contentArray.add(toolResultBlock);
-
-                                JsonObject messageObj = new JsonObject();
-                                messageObj.add("content", contentArray);
-
-                                JsonObject rawUser = new JsonObject();
-                                rawUser.addProperty("type", "user");
-                                rawUser.add("message", messageObj);
-
-                                // 创建 user 消息并添加到消息列表
-                                Message toolResultMessage = new Message(Message.Type.USER, "[tool_result]", rawUser);
-                                messages.add(toolResultMessage);
-
-                                LOG.debug("Tool result received for tool_use_id: " + toolUseId);
-                                notifyMessageUpdate();
-                            }
-                        } catch (Exception e) {
-                            LOG.warn("Failed to parse tool_result JSON: " + e.getMessage());
-                        }
-                    } else if ("message_end".equals(type)) {
-                        // 消息结束时立即更新 loading 状态，避免延迟
-                        // long messageEndTime = System.currentTimeMillis();
-                        // LOG.info("[PERF][" + messageEndTime + "] ClaudeSession 收到 message_end，立即更新状态");
-
-                        if (isThinking) {
-                            isThinking = false;
-                            if (callback != null) {
-                                callback.onThinkingStatusChanged(false);
-                            }
-                        }
-                        busy = false;
-                        loading = false;
-                        updateState();
-                    } else if ("result".equals(type) && content.startsWith("{")) {
-                        // 处理结果消息（包含最终的usage信息）
-                        try {
-                            JsonObject resultJson = gson.fromJson(content, JsonObject.class);
-                            LOG.debug("Result message received");
-
-                            // 如果当前消息的raw中usage为0，则用result中的usage进行更新
-                            if (currentAssistantMessage != null && currentAssistantMessage.raw != null) {
-                                JsonObject message = currentAssistantMessage.raw.has("message") && currentAssistantMessage.raw.get("message").isJsonObject()
-                                    ? currentAssistantMessage.raw.getAsJsonObject("message")
-                                    : null;
-
-                                // 检查当前消息的usage是否全为0
-                                boolean needsUsageUpdate = false;
-                                if (message != null && message.has("usage")) {
-                                    JsonObject usage = message.getAsJsonObject("usage");
-                                    int inputTokens = usage.has("input_tokens") ? usage.get("input_tokens").getAsInt() : 0;
-                                    int outputTokens = usage.has("output_tokens") ? usage.get("output_tokens").getAsInt() : 0;
-                                    if (inputTokens == 0 && outputTokens == 0) {
-                                        needsUsageUpdate = true;
-                                    }
-                                } else {
-                                    needsUsageUpdate = true;
-                                }
-
-                                if (needsUsageUpdate && resultJson.has("usage")) {
-                                    JsonObject resultUsage = resultJson.getAsJsonObject("usage");
-                                    if (message != null) {
-                                        message.add("usage", resultUsage);
-                                        notifyMessageUpdate();
-                                        LOG.debug("Updated assistant message usage from result message");
-                                    }
-                                }
-                            }
-                        } catch (Exception e) {
-                            LOG.warn("Failed to parse result message: " + e.getMessage());
-                        }
-                    } else if ("slash_commands".equals(type)) {
-                        // 处理斜杠命令列表
-                        try {
-                            JsonArray commandsArray = gson.fromJson(content, JsonArray.class);
-                            slashCommands.clear();
-                            for (int i = 0; i < commandsArray.size(); i++) {
-                                slashCommands.add(commandsArray.get(i).getAsString());
-                            }
-                            LOG.debug("Received " + slashCommands.size() + " slash commands");
-                            if (callback != null) {
-                                callback.onSlashCommandsReceived(slashCommands);
-                            }
-                        } catch (Exception e) {
-                            LOG.warn("Failed to parse slash commands: " + e.getMessage());
-                        }
-                    } else if ("system".equals(type)) {
-                        // 处理系统消息
-                        LOG.debug("System message: " + content);
-
-                        // 解析 system 消息中的 slash_commands 字段
-                        try {
-                            JsonObject systemObj = gson.fromJson(content, JsonObject.class);
-                            if (systemObj.has("slash_commands") && systemObj.get("slash_commands").isJsonArray()) {
-                                JsonArray commandsArray = systemObj.getAsJsonArray("slash_commands");
-                                slashCommands.clear();
-                                for (int i = 0; i < commandsArray.size(); i++) {
-                                    slashCommands.add(commandsArray.get(i).getAsString());
-                                }
-                                LOG.debug("Extracted " + slashCommands.size() + " slash commands from system message");
-                                if (callback != null) {
-                                    callback.onSlashCommandsReceived(slashCommands);
-                                }
-                            }
-                        } catch (Exception e) {
-                            LOG.warn("Failed to extract slash commands from system message: " + e.getMessage());
-                        }
-                    }
-                }
-
-                @Override
-                public void onError(String error) {
-                    ClaudeSession.this.error = error;
-                    busy = false;
-                    loading = false;
-                    Message errorMessage = new Message(Message.Type.ERROR, error);
-                    messages.add(errorMessage);
-                    notifyMessageUpdate();
-                    updateState();
-                }
-
-                @Override
-                public void onComplete(ClaudeSDKBridge.SDKResult result) {
-                    busy = false;
-                    loading = false;
-                    lastModifiedTime = System.currentTimeMillis();
-                    updateState();
-                }
-            }).thenApply(result -> (Void) null);
-            }
-
-            return sendFuture;
-            });
-        }).exceptionally(ex -> {
-            this.error = ex.getMessage();
-            this.busy = false;
-            this.loading = false;
+        // 第3步：启动Claude并发送消息
+        // Step 3: Launch Claude and send message
+        // 解释：叫醒AI，发消息过去
+        return launchClaude().thenCompose(chId ->
+            contextCollector.collectContext().thenCompose(openedFilesJson ->
+                sendMessageToProvider(chId, normalizedInput, attachments, openedFilesJson)
+            )
+        ).exceptionally(ex -> {
+            state.setError(ex.getMessage());
+            state.setBusy(false);
+            state.setLoading(false);
             updateState();
             return null;
         });
     }
 
     /**
+     * 构建用户消息
+     * 英文：Build user message
+     * 解释：把用户的文字和图片组装成规范的消息格式
+     */
+    private Message buildUserMessage(String normalizedInput, List<Attachment> attachments) {
+        Message userMessage = new Message(Message.Type.USER, normalizedInput);
+
+        try {
+            JsonArray contentArr = new JsonArray();
+            String userDisplayText = normalizedInput;
+
+            // 处理附件
+            // Handle attachments
+            // 解释：有图片的话，把图片加进去
+            if (attachments != null && !attachments.isEmpty()) {
+                // 添加图片块
+                for (Attachment att : attachments) {
+                    if (isImageAttachment(att)) {
+                        contentArr.add(createImageBlock(att));
+                    }
+                }
+
+                // 当用户未输入文本时，提供占位说明
+                // Provide placeholder when no text input
+                // 解释：如果只发了图，没写字，就显示"已上传图片"
+                if (userDisplayText.isEmpty()) {
+                    userDisplayText = generateAttachmentSummary(attachments);
+                }
+            }
+
+            // 添加文本块（始终添加）
+            // Always add text block
+            // 解释：把用户说的话也加进去
+            contentArr.add(createTextBlock(userDisplayText));
+
+            // 组装完整消息
+            // Assemble complete message
+            // 解释：把所有内容打包成完整消息
+            JsonObject messageObj = new JsonObject();
+            messageObj.add("content", contentArr);
+            JsonObject rawUser = new JsonObject();
+            rawUser.add("message", messageObj);
+            userMessage.raw = rawUser;
+            userMessage.content = userDisplayText;
+
+            LOG.info("[ClaudeSession] Created user message: content=" +
+                    (userDisplayText.length() > 50 ? userDisplayText.substring(0, 50) + "..." : userDisplayText) +
+                    ", hasRaw=true, contentBlocks=" + contentArr.size());
+        } catch (Exception e) {
+            LOG.warn("Failed to build user message raw: " + e.getMessage());
+        }
+
+        return userMessage;
+    }
+
+    /**
+     * 判断是否为图片附件
+     * 英文：Check if attachment is an image
+     * 解释：看看这个附件是不是图片
+     */
+    private boolean isImageAttachment(Attachment att) {
+        if (att == null) return false;
+        String mt = (att.mediaType != null) ? att.mediaType : "";
+        return mt.startsWith("image/") && att.data != null;
+    }
+
+    /**
+     * 创建图片块
+     * 英文：Create image block
+     * 解释：把图片转成AI能理解的格式
+     */
+    private JsonObject createImageBlock(Attachment att) {
+        JsonObject imageBlock = new JsonObject();
+        imageBlock.addProperty("type", "image");
+
+        JsonObject source = new JsonObject();
+        source.addProperty("type", "base64");
+        source.addProperty("media_type", att.mediaType);
+        source.addProperty("data", att.data);
+        imageBlock.add("source", source);
+
+        return imageBlock;
+    }
+
+    /**
+     * 创建文本块
+     * 英文：Create text block
+     * 解释：把文字转成AI能理解的格式
+     */
+    private JsonObject createTextBlock(String text) {
+        JsonObject textBlock = new JsonObject();
+        textBlock.addProperty("type", "text");
+        textBlock.addProperty("text", text);
+        return textBlock;
+    }
+
+    /**
+     * 生成附件摘要
+     * 英文：Generate attachment summary
+     * 解释：用户只发了图没写字，就显示"已上传X张图片"
+     */
+    private String generateAttachmentSummary(List<Attachment> attachments) {
+        int imageCount = 0;
+        List<String> names = new ArrayList<>();
+
+        for (Attachment att : attachments) {
+            if (att != null && att.fileName != null && !att.fileName.isEmpty()) {
+                names.add(att.fileName);
+            }
+            String mt = (att != null && att.mediaType != null) ? att.mediaType : "";
+            if (mt.startsWith("image/")) {
+                imageCount++;
+            }
+        }
+
+        String nameSummary;
+        if (names.isEmpty()) {
+            nameSummary = imageCount > 0 ? (imageCount + " 张图片") : (attachments.size() + " 个附件");
+        } else {
+            if (names.size() > 3) {
+                nameSummary = String.join(", ", names.subList(0, 3)) + " 等";
+            } else {
+                nameSummary = String.join(", ", names);
+            }
+        }
+
+        return "已上传附件: " + nameSummary;
+    }
+
+    /**
+     * 更新会话状态（发送消息时）
+     * 英文：Update session state when sending message
+     * 解释：记录消息、更新摘要、设置状态
+     */
+    private void updateSessionStateForSend(Message userMessage, String normalizedInput) {
+        // 添加消息到历史
+        state.addMessage(userMessage);
+        notifyMessageUpdate();
+
+        // 更新摘要（第一条消息）
+        // Update summary (first message)
+        // 解释：如果是第一条消息，用它作为对话标题
+        if (state.getSummary() == null) {
+            String baseSummary = (userMessage.content != null && !userMessage.content.isEmpty())
+                ? userMessage.content
+                : normalizedInput;
+            String newSummary = baseSummary.length() > 45 ? baseSummary.substring(0, 45) + "..." : baseSummary;
+            state.setSummary(newSummary);
+        }
+
+        // 更新状态
+        // Update state
+        // 解释：告诉系统现在正在忙，正在加载
+        state.updateLastModifiedTime();
+        state.setError(null);
+        state.setBusy(true);
+        state.setLoading(true);
+        com.github.claudecodegui.notifications.ClaudeNotifier.setWaiting(project);
+        updateState();
+    }
+
+    /**
+     * 发送消息到AI提供商
+     * 英文：Send message to AI provider
+     * 解释：根据选择的AI（Claude或Codex），发送消息
+     */
+    private CompletableFuture<Void> sendMessageToProvider(
+        String channelId,
+        String input,
+        List<Attachment> attachments,
+        JsonObject openedFilesJson
+    ) {
+        // 获取智能体提示词
+        // Get agent prompt
+        // 解释：看看用户选了什么智能体角色
+        String agentPrompt = getAgentPrompt();
+
+        // 根据 provider 选择 SDK
+        // Choose SDK based on provider
+        // 解释：看看是用Claude还是Codex
+        String currentProvider = state.getProvider();
+
+        if ("codex".equals(currentProvider)) {
+            return sendToCodex(channelId, input, attachments, agentPrompt);
+        } else {
+            return sendToClaude(channelId, input, attachments, openedFilesJson, agentPrompt);
+        }
+    }
+
+    /**
+     * 发送消息到Codex
+     * 英文：Send message to Codex
+     * 解释：用Codex AI发送消息
+     */
+    private CompletableFuture<Void> sendToCodex(
+        String channelId,
+        String input,
+        List<Attachment> attachments,
+        String agentPrompt
+    ) {
+        CodexMessageHandler handler = new CodexMessageHandler(state, callbackHandler);
+
+        return codexSDKBridge.sendMessage(
+            channelId,
+            input,
+            state.getSessionId(),
+            state.getCwd(),
+            attachments,
+            state.getPermissionMode(),
+            state.getModel(),
+            agentPrompt,
+            handler
+        ).thenApply(result -> null);
+    }
+
+    /**
+     * 发送消息到Claude
+     * 英文：Send message to Claude
+     * 解释：用Claude AI发送消息
+     */
+    private CompletableFuture<Void> sendToClaude(
+        String channelId,
+        String input,
+        List<Attachment> attachments,
+        JsonObject openedFilesJson,
+        String agentPrompt
+    ) {
+        ClaudeMessageHandler handler = new ClaudeMessageHandler(
+            project,
+            state,
+            callbackHandler,
+            messageParser,
+            messageMerger,
+            gson
+        );
+
+        return claudeSDKBridge.sendMessage(
+            channelId,
+            input,
+            state.getSessionId(),
+            state.getCwd(),
+            attachments,
+            state.getPermissionMode(),
+            state.getModel(),
+            openedFilesJson,
+            agentPrompt,
+            handler
+        ).thenApply(result -> null);
+    }
+
+    /**
+     * 获取智能体提示词
+     * 英文：Get agent prompt
+     * 解释：读取用户选的智能体配置
+     */
+    private String getAgentPrompt() {
+        try {
+            CodemossSettingsService settingsService = new CodemossSettingsService();
+            String selectedAgentId = settingsService.getSelectedAgentId();
+            LOG.info("[Agent] Checking selected agent ID: " + (selectedAgentId != null ? selectedAgentId : "null"));
+
+            if (selectedAgentId != null && !selectedAgentId.isEmpty()) {
+                JsonObject agent = settingsService.getAgent(selectedAgentId);
+                if (agent != null && agent.has("prompt") && !agent.get("prompt").isJsonNull()) {
+                    String agentPrompt = agent.get("prompt").getAsString();
+                    String agentName = agent.has("name") ? agent.get("name").getAsString() : "Unknown";
+                    LOG.info("[Agent] ✓ Found agent: " + agentName);
+                    LOG.info("[Agent] ✓ Prompt length: " + agentPrompt.length() + " chars");
+                    LOG.info("[Agent] ✓ Prompt preview: " + (agentPrompt.length() > 100 ? agentPrompt.substring(0, 100) + "..." : agentPrompt));
+                    return agentPrompt;
+                } else {
+                    LOG.info("[Agent] ✗ Agent found but no prompt configured");
+                }
+            } else {
+                LOG.info("[Agent] ✗ No agent selected");
+            }
+        } catch (Exception e) {
+            LOG.warn("[Agent] ✗ Failed to get agent prompt: " + e.getMessage());
+        }
+        return null;
+    }
+
+    /**
      * 中断当前执行
      */
     public CompletableFuture<Void> interrupt() {
-        if (channelId == null) {
+        if (state.getChannelId() == null) {
             return CompletableFuture.completedFuture(null);
         }
 
         return CompletableFuture.runAsync(() -> {
             try {
-                if ("codex".equals(provider)) {
-                    codexSDKBridge.interruptChannel(channelId);
+                String currentProvider = state.getProvider();
+                String currentChannelId = state.getChannelId();
+                if ("codex".equals(currentProvider)) {
+                    codexSDKBridge.interruptChannel(currentChannelId);
                 } else {
-                    claudeSDKBridge.interruptChannel(channelId);
+                    claudeSDKBridge.interruptChannel(currentChannelId);
                 }
-                this.error = null;  // 清除之前的错误状态
-                this.busy = false;
+                state.setError(null);  // 清除之前的错误状态
+                state.setBusy(false);
                 updateState();
             } catch (Exception e) {
-                this.error = e.getMessage();
+                state.setError(e.getMessage());
                 updateState();
             }
         });
@@ -737,8 +595,8 @@ public class ClaudeSession {
      */
     public CompletableFuture<Void> restart() {
         return interrupt().thenCompose(v -> {
-            this.channelId = null;
-            this.busy = false;
+            state.setChannelId(null);
+            state.setBusy(false);
             updateState();
             return launchClaude().thenApply(chId -> null);
         });
@@ -748,261 +606,68 @@ public class ClaudeSession {
      * 加载服务器端的历史消息
      */
     public CompletableFuture<Void> loadFromServer() {
-        if (sessionId == null) {
+        if (state.getSessionId() == null) {
             return CompletableFuture.completedFuture(null);
         }
 
-        this.loading = true;
+        state.setLoading(true);
         updateState();
 
         return CompletableFuture.runAsync(() -> {
             try {
-                LOG.info("Loading session from server: sessionId=" + sessionId + ", cwd=" + cwd);
+                String currentSessionId = state.getSessionId();
+                String currentCwd = state.getCwd();
+                String currentProvider = state.getProvider();
+
+                LOG.info("Loading session from server: sessionId=" + currentSessionId + ", cwd=" + currentCwd);
                 List<JsonObject> serverMessages;
-                if ("codex".equals(provider)) {
-                    serverMessages = codexSDKBridge.getSessionMessages(sessionId, cwd);
+                if ("codex".equals(currentProvider)) {
+                    serverMessages = codexSDKBridge.getSessionMessages(currentSessionId, currentCwd);
                 } else {
-                    serverMessages = claudeSDKBridge.getSessionMessages(sessionId, cwd);
+                    serverMessages = claudeSDKBridge.getSessionMessages(currentSessionId, currentCwd);
                 }
                 LOG.debug("Received " + serverMessages.size() + " messages from server");
 
-                messages.clear();
+                state.clearMessages();
                 for (JsonObject msg : serverMessages) {
-                    Message message = parseServerMessage(msg);
+                    Message message = messageParser.parseServerMessage(msg);
                     if (message != null) {
-                        messages.add(message);
+                        state.addMessage(message);
                         // System.out.println("[ClaudeSession] Parsed message: type=" + message.type + ", content length=" + message.content.length());
                     } else {
                         // System.out.println("[ClaudeSession] Failed to parse message: " + msg);
                     }
                 }
 
-                LOG.debug("Total messages in session: " + messages.size());
+                LOG.debug("Total messages in session: " + state.getMessages().size());
                 notifyMessageUpdate();
             } catch (Exception e) {
                 LOG.error("Error loading session: " + e.getMessage(), e);
-                this.error = e.getMessage();
+                state.setError(e.getMessage());
             } finally {
-                this.loading = false;
+                state.setLoading(false);
                 updateState();
             }
         });
     }
 
     /**
-     * 解析服务器返回的消息
-     */
-    private Message parseServerMessage(JsonObject msg) {
-        String type = msg.has("type") ? msg.get("type").getAsString() : null;
-
-        // 过滤 isMeta 消息（如 "Caveat: The messages below were generated..."）
-        if (msg.has("isMeta") && msg.get("isMeta").getAsBoolean()) {
-            return null;
-        }
-
-        // 过滤命令消息（包含 <command-name> 或 <local-command-stdout> 标签）
-        if (msg.has("message") && msg.get("message").isJsonObject()) {
-            JsonObject message = msg.getAsJsonObject("message");
-            if (message.has("content")) {
-                JsonElement contentElement = message.get("content");
-                String contentStr = null;
-
-                if (contentElement.isJsonPrimitive()) {
-                    contentStr = contentElement.getAsString();
-                } else if (contentElement.isJsonArray()) {
-                    // 检查数组中的文本内容
-                    JsonArray contentArray = contentElement.getAsJsonArray();
-                    for (int i = 0; i < contentArray.size(); i++) {
-                        JsonElement element = contentArray.get(i);
-                        if (element.isJsonObject()) {
-                            JsonObject block = element.getAsJsonObject();
-                            if (block.has("type") && "text".equals(block.get("type").getAsString()) &&
-                                block.has("text")) {
-                                contentStr = block.get("text").getAsString();
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                // 如果内容包含命令标签，过滤掉
-                if (contentStr != null && (
-                    contentStr.contains("<command-name>") ||
-                    contentStr.contains("<local-command-stdout>") ||
-                    contentStr.contains("<local-command-stderr>") ||
-                    contentStr.contains("<command-message>") ||
-                    contentStr.contains("<command-args>")
-                )) {
-                    return null;
-                }
-            }
-        }
-
-        if ("user".equals(type)) {
-            String content = extractMessageContent(msg);
-            // 如果内容为空或只包含空白字符，检查是否有 tool_result
-            // tool_result 消息需要保留，因为前端需要用它来显示工具调用结果
-            if (content == null || content.trim().isEmpty()) {
-                // 检查是否包含 tool_result
-                if (msg.has("message") && msg.get("message").isJsonObject()) {
-                    JsonObject message = msg.getAsJsonObject("message");
-                    if (message.has("content") && message.get("content").isJsonArray()) {
-                        JsonArray contentArray = message.getAsJsonArray("content");
-                        for (int i = 0; i < contentArray.size(); i++) {
-                            JsonElement element = contentArray.get(i);
-                            if (element.isJsonObject()) {
-                                JsonObject block = element.getAsJsonObject();
-                                if (block.has("type") && "tool_result".equals(block.get("type").getAsString())) {
-                                    // 包含 tool_result，保留此消息（使用占位符内容）
-                                    return new Message(Message.Type.USER, "[tool_result]", msg);
-                                }
-                            }
-                        }
-                    }
-                }
-                return null;
-            }
-            return new Message(Message.Type.USER, content, msg);
-        } else if ("assistant".equals(type)) {
-            String content = extractMessageContent(msg);
-            return new Message(Message.Type.ASSISTANT, content, msg);
-        }
-
-        return null;
-    }
-
-    /**
-     * 提取消息内容
-     */
-    private String extractMessageContent(JsonObject msg) {
-        if (!msg.has("message")) {
-            // 尝试直接从顶层获取 content（某些消息格式可能不同）
-            if (msg.has("content")) {
-                return extractContentFromElement(msg.get("content"));
-            }
-            return "";
-        }
-
-        JsonObject message = msg.getAsJsonObject("message");
-        if (!message.has("content") || message.get("content").isJsonNull()) {
-            return "";
-        }
-
-        // 获取content元素
-        com.google.gson.JsonElement contentElement = message.get("content");
-        return extractContentFromElement(contentElement);
-    }
-
-    /**
-     * 从 JsonElement 中提取内容
-     */
-    private String extractContentFromElement(com.google.gson.JsonElement contentElement) {
-        // 字符串格式
-        if (contentElement.isJsonPrimitive()) {
-            return contentElement.getAsString();
-        }
-
-        // 数组格式
-        if (contentElement.isJsonArray()) {
-            JsonArray contentArray = contentElement.getAsJsonArray();
-            StringBuilder sb = new StringBuilder();
-            boolean hasContent = false;
-
-            for (int i = 0; i < contentArray.size(); i++) {
-                com.google.gson.JsonElement element = contentArray.get(i);
-                if (element.isJsonObject()) {
-                    JsonObject block = element.getAsJsonObject();
-                    String blockType = (block.has("type") && !block.get("type").isJsonNull())
-                        ? block.get("type").getAsString()
-                        : null;
-
-                    // 处理不同类型的内容块
-                    if ("text".equals(blockType) && block.has("text") && !block.get("text").isJsonNull()) {
-                        String text = block.get("text").getAsString();
-                        if (sb.length() > 0) {
-                            sb.append("\n");
-                        }
-                        sb.append(text);
-                        hasContent = true;
-                    } else if ("tool_use".equals(blockType) && block.has("name") && !block.get("name").isJsonNull()) {
-                        // 工具使用消息
-                        String toolName = block.get("name").getAsString();
-                        if (sb.length() > 0) {
-                            sb.append("\n");
-                        }
-                        sb.append("[使用工具: ").append(toolName).append("]");
-                        hasContent = true;
-                    } else if ("tool_result".equals(blockType)) {
-                        // 工具结果 - 不展示，因为对用户没有实际意义
-                        // 工具结果通常很长，且已经在 assistant 的响应中体现
-                        // 这里跳过不处理
-                    } else if ("thinking".equals(blockType) && block.has("thinking") && !block.get("thinking").isJsonNull()) {
-                        // 思考过程 - 添加一个简短提示
-                        if (sb.length() > 0) {
-                            sb.append("\n");
-                        }
-                        sb.append("[思考过程]");
-                        hasContent = true;
-                    } else if ("image".equals(blockType)) {
-                        // 图片消息
-                        if (sb.length() > 0) {
-                            sb.append("\n");
-                        }
-                        sb.append("[图片]");
-                        hasContent = true;
-                    }
-                } else if (element.isJsonPrimitive()) {
-                    // 某些情况下，数组元素可能直接是字符串
-                    String text = element.getAsString();
-                    if (text != null && !text.trim().isEmpty()) {
-                        if (sb.length() > 0) {
-                            sb.append("\n");
-                        }
-                        sb.append(text);
-                        hasContent = true;
-                    }
-                }
-            }
-
-            // 如果没有提取到任何内容，记录调试信息
-            if (!hasContent && contentArray.size() > 0) {
-                // System.err.println("[ClaudeSession] Warning: Content array has " + contentArray.size() +
-                //     " elements but no content was extracted. First element: " +
-                //     (contentArray.size() > 0 ? contentArray.get(0).toString() : "N/A"));
-            }
-
-            return sb.toString();
-        }
-
-        // 对象格式（某些特殊情况）
-        if (contentElement.isJsonObject()) {
-            JsonObject contentObj = contentElement.getAsJsonObject();
-            // 尝试提取 text 字段
-            if (contentObj.has("text") && !contentObj.get("text").isJsonNull()) {
-                return contentObj.get("text").getAsString();
-            }
-            // 记录无法解析的对象格式
-            LOG.warn("Content is an object but has no 'text' field: " + contentObj.toString());
-        }
-
-        return "";
-    }
-
-    /**
      * 通知消息更新
      */
     private void notifyMessageUpdate() {
-        if (callback != null) {
-            callback.onMessageUpdate(getMessages());
-        }
+        callbackHandler.notifyMessageUpdate(getMessages());
     }
 
     /**
      * 通知状态更新
      */
     private void updateState() {
-        if (callback != null) {
-            callback.onStateChange(busy, loading, error);
+        callbackHandler.notifyStateChange(state.isBusy(), state.isLoading(), state.getError());
+        
+        // Show error in status bar
+        String error = state.getError();
+        if (error != null && !error.isEmpty()) {
+            com.github.claudecodegui.notifications.ClaudeNotifier.showError(project, error);
         }
     }
 
@@ -1030,28 +695,48 @@ public class ClaudeSession {
 
     /**
      * 设置权限模式
+     * 将前端权限模式字符串映射到 PermissionManager 枚举值
      */
     public void setPermissionMode(String mode) {
-        // LOG.info("[ClaudeSession] ========== PERMISSION MODE CHANGE ==========");
-        // LOG.info("[ClaudeSession] Old mode: " + this.permissionMode);
-        // LOG.info("[ClaudeSession] New mode: " + mode);
-        this.permissionMode = mode;
-        // LOG.info("[ClaudeSession] Permission mode updated successfully");
-        // LOG.info("[ClaudeSession] =============================================");
+        state.setPermissionMode(mode);
+
+        // 同步更新 PermissionManager 的权限模式
+        // 前端模式映射:
+        // - "default" -> DEFAULT (每次询问)
+        // - "acceptEdits" -> ACCEPT_EDITS (代理模式,自动接受文件编辑等操作)
+        // - "bypassPermissions" -> ALLOW_ALL (自动模式,绕过所有权限检查)
+        // - "plan" -> DENY_ALL (规划模式,暂不支持)
+        PermissionManager.PermissionMode pmMode;
+        if ("bypassPermissions".equals(mode)) {
+            pmMode = PermissionManager.PermissionMode.ALLOW_ALL;
+            LOG.info("Permission mode set to ALLOW_ALL for mode: " + mode);
+        } else if ("acceptEdits".equals(mode)) {
+            pmMode = PermissionManager.PermissionMode.ACCEPT_EDITS;
+            LOG.info("Permission mode set to ACCEPT_EDITS for mode: " + mode);
+        } else if ("plan".equals(mode)) {
+            pmMode = PermissionManager.PermissionMode.DENY_ALL;
+            LOG.info("Permission mode set to DENY_ALL for mode: " + mode);
+        } else {
+            // "default" 或其他未知模式
+            pmMode = PermissionManager.PermissionMode.DEFAULT;
+            LOG.info("Permission mode set to DEFAULT for mode: " + mode);
+        }
+
+        permissionManager.setPermissionMode(pmMode);
     }
 
     /**
      * 获取权限模式
      */
     public String getPermissionMode() {
-        return permissionMode;
+        return state.getPermissionMode();
     }
 
     /**
      * 设置模型
      */
     public void setModel(String model) {
-        this.model = model;
+        state.setModel(model);
         LOG.info("Model updated to: " + model);
     }
 
@@ -1059,14 +744,14 @@ public class ClaudeSession {
      * 获取模型
      */
     public String getModel() {
-        return model;
+        return state.getModel();
     }
 
     /**
      * 设置AI提供商
      */
     public void setProvider(String provider) {
-        this.provider = provider;
+        state.setProvider(provider);
         LOG.info("Provider updated to: " + provider);
     }
 
@@ -1074,136 +759,21 @@ public class ClaudeSession {
      * 获取AI提供商
      */
     public String getProvider() {
-        return provider;
+        return state.getProvider();
     }
 
     /**
      * 获取斜杠命令列表
      */
     public List<String> getSlashCommands() {
-        return new ArrayList<>(slashCommands);
-    }
-
-    /**
-     * 合并流式助手消息，确保之前展示的工具步骤不会被覆盖
-     */
-    private JsonObject mergeAssistantMessage(JsonObject existingRaw, JsonObject newRaw) {
-        if (newRaw == null) {
-            return existingRaw != null ? existingRaw.deepCopy() : null;
-        }
-
-        if (existingRaw == null) {
-            return newRaw.deepCopy();
-        }
-
-        JsonObject merged = existingRaw.deepCopy();
-
-        // 合并顶层字段（除 message 外）
-        for (Map.Entry<String, JsonElement> entry : newRaw.entrySet()) {
-            if ("message".equals(entry.getKey())) {
-                continue;
-            }
-            merged.add(entry.getKey(), entry.getValue());
-        }
-
-        JsonObject incomingMessage = newRaw.has("message") && newRaw.get("message").isJsonObject()
-            ? newRaw.getAsJsonObject("message")
-            : null;
-
-        if (incomingMessage == null) {
-            return merged;
-        }
-
-        JsonObject mergedMessage = merged.has("message") && merged.get("message").isJsonObject()
-            ? merged.getAsJsonObject("message")
-            : new JsonObject();
-
-        // 复制新元数据（保留最新 stop_reason、usage 等）
-        for (Map.Entry<String, JsonElement> entry : incomingMessage.entrySet()) {
-            if ("content".equals(entry.getKey())) {
-                continue;
-            }
-            mergedMessage.add(entry.getKey(), entry.getValue());
-        }
-
-        mergeAssistantContentArray(mergedMessage, incomingMessage);
-        merged.add("message", mergedMessage);
-        return merged;
-    }
-
-    private void mergeAssistantContentArray(JsonObject targetMessage, JsonObject incomingMessage) {
-        JsonArray baseContent = targetMessage.has("content") && targetMessage.get("content").isJsonArray()
-            ? targetMessage.getAsJsonArray("content")
-            : new JsonArray();
-
-        Map<String, Integer> indexByKey = buildContentIndex(baseContent);
-
-        JsonArray incomingContent = incomingMessage.has("content") && incomingMessage.get("content").isJsonArray()
-            ? incomingMessage.getAsJsonArray("content")
-            : null;
-
-        if (incomingContent == null) {
-            targetMessage.add("content", baseContent);
-            return;
-        }
-
-        for (int i = 0; i < incomingContent.size(); i++) {
-            JsonElement element = incomingContent.get(i);
-            JsonElement elementCopy = element.deepCopy();
-
-            if (element.isJsonObject()) {
-                JsonObject block = element.getAsJsonObject();
-                String key = getContentBlockKey(block);
-                if (key != null && indexByKey.containsKey(key)) {
-                    int idx = indexByKey.get(key);
-                    baseContent.set(idx, elementCopy);
-                    continue;
-                } else if (key != null) {
-                    baseContent.add(elementCopy);
-                    indexByKey.put(key, baseContent.size() - 1);
-                    continue;
-                }
-            }
-
-            baseContent.add(elementCopy);
-        }
-
-        targetMessage.add("content", baseContent);
-    }
-
-    private Map<String, Integer> buildContentIndex(JsonArray contentArray) {
-        Map<String, Integer> index = new HashMap<>();
-        for (int i = 0; i < contentArray.size(); i++) {
-            JsonElement element = contentArray.get(i);
-            if (!element.isJsonObject()) {
-                continue;
-            }
-            JsonObject block = element.getAsJsonObject();
-            String key = getContentBlockKey(block);
-            if (key != null && !index.containsKey(key)) {
-                index.put(key, i);
-            }
-        }
-        return index;
-    }
-
-    private String getContentBlockKey(JsonObject block) {
-        if (block.has("id") && !block.get("id").isJsonNull()) {
-            return block.get("id").getAsString();
-        }
-
-        if (block.has("tool_use_id") && !block.get("tool_use_id").isJsonNull()) {
-            return "tool_result:" + block.get("tool_use_id").getAsString();
-        }
-
-        return null;
+        return state.getSlashCommands();
     }
 
     /**
      * 创建权限请求（供SDK调用）
      */
-    public PermissionRequest createPermissionRequest(String toolName, Map<String, Object> inputs, JsonObject suggestions) {
-        return permissionManager.createRequest(channelId, toolName, inputs, suggestions, project);
+    public PermissionRequest createPermissionRequest(String toolName, Map<String, Object> inputs, JsonObject suggestions, Project project) {
+        return permissionManager.createRequest(state.getChannelId(), toolName, inputs, suggestions, project);
     }
 
     /**

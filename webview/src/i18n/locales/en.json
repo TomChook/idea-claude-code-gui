@@ -33,6 +33,7 @@
     "clickToPreview": "Click to preview",
     "userUploadedImage": "User uploaded image",
     "inputPlaceholder": "@reference files, shift + enter for new line",
+    "noThinkingContent": "No thinking content",
     "sendMessageEnter": "Send message (Enter)",
     "currentMode": "Current mode: {{mode}}",
     "currentModel": "Current model: {{model}}",
@@ -47,7 +48,29 @@
     "imagePreview": "Preview",
     "context": "Context",
     "usage": "Usage",
-    "usagePercentage": "Usage: {{percentage}}"
+    "usagePercentage": "Usage: {{percentage}}",
+    "noMatchingFiles": "No matching files",
+    "noMatchingCommands": "No matching commands",
+    "noAvailableAgents": "No available agents",
+    "collapse": "Collapse",
+    "expand": "Expand",
+    "backToTop": "Back to top",
+    "backToBottom": "Back to bottom",
+    "refresh": "Refresh",
+    "clickToDisable": "Click to disable",
+    "clickToEnable": "Click to enable",
+    "copyHomepageLink": "Copy homepage link",
+    "copyDocsLink": "Copy docs link",
+    "editConfig": "Edit config",
+    "deleteServer": "Delete server",
+    "loadingFailed": "Loading failed",
+    "pleaseCloseAndReopen": "Please close and reopen",
+    "loadingSlashCommands": "Loading slash commands...",
+    "pleaseWait": "Please wait...",
+    "retrying": "Retrying ({{count}}/{{max}})...",
+    "global": "Global",
+    "localProject": "Local",
+    "disabled": "Disabled"
   },
   "settings": {
     "title": "Settings",
@@ -68,14 +91,16 @@
         "english": "English",
         "hindi": "हिन्दी",
         "spanish": "Español",
-        "french": "Français"
+        "french": "Français",
+        "japanese": "日本語"
       },
       "nodePath": {
         "label": "Node.js Path",
         "placeholder": "e.g. C:\\Program Files\\nodejs\\node.exe or /usr/local/bin/node",
         "hint": "Run in terminal",
         "hintCommand": "node -p \"process.execPath\"",
-        "hintText": "to get the actual Node.js executable path. Leave empty to auto-detect."
+        "hintText": "to get the actual Node.js executable path. Leave empty to auto-detect.",
+        "versionTooLow": "Node.js version is too low. The plugin requires v{{minVersion}} or higher to run properly"
       },
       "workingDirectory": {
         "label": "Working Directory",
@@ -90,6 +115,10 @@
         "level4": "Larger (110%)",
         "level5": "Large (120%)",
         "level6": "Largest (140%)"
+      },
+      "editorFont": {
+        "label": "Font (follows editor font)",
+        "hint": "Not editable here. To modify, go to IDEA Settings → Editor → Font (restart IDEA for plugin font to take effect)"
       }
     },
     "providers": "Provider Management",
@@ -104,6 +133,7 @@
     "agentsDesc": "Manage and configure AI agents",
     "skills": "Skills",
     "skillsDesc": "Manage and configure skill modules",
+    "codexFeatureUnavailable": "This settings section is not available in Codex yet. Please switch to Claude Code.",
     "community": "Community",
     "communityDesc": "Scan the QR code below to join the official WeChat group for the latest news and technical support",
     "communityQrTip": "Scan with WeChat to join the community",
@@ -197,13 +227,74 @@
         "showApiKey": "Show",
         "hideApiKey": "Hide",
         "confirmAdd": "Confirm Add",
-        "saveChanges": "Save Changes"
+        "saveChanges": "Save Changes",
+        "codeView": "Code",
+        "visualView": "Visual",
+        "formatJson": "Format",
+        "invalidJson": "Invalid JSON format, please switch to code view to fix"
       }
     },
     "comingSoon": "Coming soon...",
     "permissionsComingSoon": "Permissions configuration coming soon...",
     "agentsComingSoon": "Agents configuration coming soon...",
-    "skillsComingSoon": "Skills configuration coming soon..."
+    "skillsComingSoon": "Skills configuration coming soon...",
+    "codexProvider": {
+      "title": "Codex Provider Management",
+      "description": "Manage Codex provider configurations, settings will be written to ~/.codex/ directory",
+      "emptyProvider": "No Codex providers configured, click Add to create one",
+      "deleteConfirmTitle": "Confirm Delete",
+      "deleteConfirmMessage": "Are you sure you want to delete provider \"{{name}}\"? This action cannot be undone.",
+      "dialog": {
+        "addTitle": "Add Codex Provider",
+        "editTitle": "Edit Provider: {{name}}",
+        "addDescription": "Configure new Codex provider, will be written to ~/.codex/ directory",
+        "editDescription": "Changes will be applied immediately to ~/.codex/ directory",
+        "providerName": "Provider Name",
+        "providerNamePlaceholder": "e.g., Codex Official",
+        "configJson": "Config",
+        "authJsonLabel": "Config",
+        "formatJson": "Format",
+        "formatSuccess": "Format successful",
+        "formatError": "Format failed, invalid JSON",
+        "nameRequired": "Please enter provider name",
+        "configJsonError": "config.toml JSON format error",
+        "authJsonError": "auth.json JSON format error",
+        "configJsonHint": "JSON object containing model_provider, model, model_providers, etc.",
+        "authJsonHint": "JSON object containing OPENAI_API_KEY and other auth info"
+      }
+    },
+    "agent": {
+      "title": "Agents",
+      "create": "Create",
+      "createAgent": "Create Agent",
+      "createAgentHint": "Click to go to agent settings page to create",
+      "customAgents": "Custom Agents",
+      "noAgents": "No custom agents",
+      "noAgentsDropdown": "No agents",
+      "loadFailed": "Load failed",
+      "loading": "Loading...",
+      "menu": "Menu",
+      "addSuccess": "Agent created successfully",
+      "updateSuccess": "Agent updated successfully",
+      "deleteSuccess": "Agent deleted successfully",
+      "operationSuccess": "Operation successful",
+      "operationFailed": "Operation failed",
+      "deleteConfirmTitle": "Confirm Delete",
+      "deleteConfirmMessage": "Are you sure you want to delete agent \"{{name}}\"? This action cannot be undone.",
+      "clearAgent": "Clear selected agent",
+      "dialog": {
+        "addTitle": "Create Agent",
+        "editTitle": "Edit Agent",
+        "name": "Name",
+        "namePlaceholder": "Enter agent name",
+        "nameRequired": "Please enter agent name",
+        "prompt": "Prompt",
+        "promptPlaceholder": "Enter the agent's role, tone, workflow, tool preferences and rules. (Optional)",
+        "promptHint": "The prompt will be sent to AI as system instructions at the start of conversation",
+        "confirmAdd": "Create",
+        "saveChanges": "Save"
+      }
+    }
   },
   "history": {
     "title": "History",
@@ -244,7 +335,29 @@
     "dialogTitle": "Permission Request",
     "allow": "Allow Once",
     "allowAlways": "Always Allow",
-    "deny": "Deny"
+    "deny": "Deny",
+    "fromExternalProcess": "Request from external process",
+    "tools": {
+      "Write": "Write File",
+      "Edit": "Edit File",
+      "Read": "Read File",
+      "Bash": "Execute Command",
+      "TodoWrite": "Write Todo",
+      "TodoRead": "Read Todo",
+      "WebSearch": "Web Search",
+      "WebFetch": "Fetch Web",
+      "execute": "Execute {{toolName}}",
+      "readDirectory": "Read Directory"
+    }
+  },
+  "askUserQuestion": {
+    "title": "Claude has some questions for you",
+    "progress": "Question {{current}} / {{total}}",
+    "multiSelectHint": "You can select multiple options",
+    "cancel": "AI Auto Select",
+    "back": "Back",
+    "next": "Next",
+    "submit": "Submit"
   },
   "toast": {
     "switchSuccess": "Switched successfully",
@@ -255,7 +368,16 @@
     "deleteSuccess": "Deleted successfully",
     "operationFailed": "Operation failed",
     "copySuccess": "{{label}} copied to clipboard",
-    "copyFailed": "Copy failed"
+    "copyFailed": "Copy failed",
+    "newSessionCreatedReady": "New session created, you can start asking questions",
+    "providerSwitchSuccess": "Provider switched successfully!",
+    "providerSwitchFailed": "Failed to switch provider",
+    "operationSuccess": "Operation successful",
+    "pleaseEnterProviderName": "Please enter provider name",
+    "invalidJsonConfig": "Invalid JSON config format",
+    "providerAdded": "Provider added",
+    "providerUpdated": "Provider updated",
+    "providerDeleted": "Provider deleted"
   },
   "config": {
     "clickToCopy": "Click to copy",
@@ -340,12 +462,75 @@
     "added": "Added",
     "linkCopied": "Link copied, please open in browser",
     "copyFailed": "Copy failed, please copy manually",
+    "connectionStatus": "Connection Status",
+    "serverVersion": "Server Version",
+    "statusConnected": "Connected",
+    "statusFailed": "Connection Failed",
+    "statusNeedsAuth": "Needs Authentication",
+    "statusPending": "Connecting...",
+    "statusUnknown": "Unknown",
     "presets": {
       "fetch": "Web content fetching tool for scraping web pages",
       "time": "Time and timezone utilities",
       "memory": "Knowledge graph and memory storage tool",
       "sequentialThinking": "Sequential thinking and reasoning tool",
       "context7": "Document search and context retrieval tool"
+    },
+    "help": {
+      "title": "What is MCP?",
+      "protocol": {
+        "title": "Model Context Protocol",
+        "description": "MCP (Model Context Protocol) is an open protocol developed by Anthropic that allows AI models to safely access external tools and data sources."
+      },
+      "features": {
+        "title": "Key Features",
+        "toolExtension": {
+          "label": "Tool Extension",
+          "description": "Add capabilities like file system and network access to Claude"
+        },
+        "dataConnection": {
+          "label": "Data Connection",
+          "description": "Connect to external data sources such as databases and APIs"
+        },
+        "security": {
+          "label": "Security & Control",
+          "description": "Strict permission control and data isolation"
+        },
+        "integration": {
+          "label": "Easy Integration",
+          "description": "Support for multiple programming languages and runtime environments"
+        }
+      },
+      "configuration": {
+        "title": "Configuration Methods",
+        "description": "Two configuration types supported:",
+        "stdio": {
+          "description": "Communicate with local processes via standard input/output",
+          "example": "Started with npx/uvx commands"
+        },
+        "httpSse": {
+          "description": "Communicate with remote servers over network",
+          "example": "URL address"
+        }
+      },
+      "learnMore": {
+        "title": "Learn More",
+        "description": "Visit official documentation:"
+      },
+      "gotIt": "Got it"
+    },
+    "serverDialog": {
+      "addTitle": "Manual Configuration",
+      "editTitle": "Edit Server",
+      "rawConfig": "Raw Configuration (JSON)",
+      "description": "Enter MCP Servers configuration JSON (prefer NPX or UVX configuration)",
+      "securityWarning": "Please verify the source and assess risks before configuration",
+      "saving": "Saving...",
+      "errors": {
+        "idExists": "Server ID \"{{id}}\" already exists",
+        "unrecognizedFormat": "Unrecognized configuration format",
+        "jsonParseError": "JSON parse error: {{message}}"
+      }
     }
   },
   "tools": {
@@ -376,7 +561,9 @@
     "refreshFileInIdeaSuccess": "Manually refreshed this file in IDEA",
     "showDiffInIdea": "Show changes in IDEA",
     "diffButton": "Diff",
-    "editPrefix": "Edit: {{fileName}}"
+    "editPrefix": "Edit: {{fileName}}",
+    "lineRange": "Lines {{start}}-{{end}}",
+    "filePath": "File path:"
   },
   "skills": {
     "title": "Skills",
@@ -406,7 +593,56 @@
     "importFailed": "Failed to import Skill",
     "deleteSuccess": "Successfully deleted Skill",
     "toggleSuccess": "Updated Skill status",
-    "toggleFailed": "Failed to update Skill status"
+    "toggleFailed": "Failed to update Skill status",
+    "help": {
+      "title": "What are Skills?",
+      "overview": {
+        "title": "Overview",
+        "description": "Skills are dynamically loaded instruction sets, scripts, and resource folders that enhance Claude's performance for specific tasks. Skills teach Claude how to complete particular tasks in a repeatable way, such as creating documents using company brand guidelines, analyzing data following organization-specific workflows, or automating personal tasks."
+      },
+      "structure": {
+        "title": "Skill Structure",
+        "description": "A Skill is a folder containing a SKILL.md file:",
+        "example": "my-skill/\n├── SKILL.md          # Required: skill definition file\n├── templates/        # Optional: template files\n└── references/       # Optional: reference materials"
+      },
+      "format": {
+        "title": "SKILL.md Format",
+        "description": "SKILL.md files use YAML frontmatter + Markdown format:",
+        "example": "---\nname: my-skill-name\ndescription: Skill description and when to use\n---\n\n# Skill Instructions\n\nDetailed instruction content...",
+        "hint": "name and description are required fields. Optional fields include license, allowed-tools, metadata"
+      },
+      "configuration": {
+        "title": "Configuration Methods",
+        "description": "Ways to add a Skill:",
+        "localPath": {
+          "label": "Local Path",
+          "description": "Specify folder path containing SKILL.md"
+        },
+        "relativePath": {
+          "label": "Relative Path",
+          "description": "Relative to project root, e.g., ./skills/my-skill"
+        },
+        "absolutePath": {
+          "label": "Absolute Path",
+          "description": "Complete filesystem path"
+        }
+      },
+      "tips": {
+        "title": "Usage Tips",
+        "item1": "Ensure Skill directory contains a valid SKILL.md file",
+        "item2": "Skill names must use lowercase letters, numbers, and hyphens (hyphen-case)",
+        "item3": "Skills automatically take effect in Claude sessions after loading",
+        "item4": "Control individual Skill status with enable/disable toggles",
+        "item5": "Mention Skill name in chat to use it, e.g., \"Use the pdf skill to extract form fields\""
+      },
+      "learnMore": {
+        "title": "Learn More",
+        "description": "More information about Skills:",
+        "link1": "What are Skills?",
+        "link2": "Creating Custom Skills",
+        "link3": "Anthropic Skills Example Repository"
+      }
+    }
   },
   "models": {
     "claude": {
@@ -424,17 +660,21 @@
       }
     },
     "codex": {
-      "gpt51codex": {
-        "label": "gpt-5.1-codex",
-        "description": "Optimized for codex"
+      "gpt52codex": {
+        "label": "gpt-5.2-codex",
+        "description": "Latest frontier agentic coding model."
+      },
+      "gpt51codexMax": {
+        "label": "gpt-5.1-codex-max",
+        "description": "Codex-optimized flagship for deep and fast reasoning."
       },
       "gpt51codexMini": {
         "label": "gpt-5.1-codex-mini",
-        "description": "Optimized for codex. Cheaper and faster, but lower performance"
+        "description": "Optimized for codex. Cheaper, faster, but less capable."
       },
-      "gpt51": {
-        "label": "gpt-5.1",
-        "description": "Broad world knowledge and strong general reasoning capabilities"
+      "gpt52": {
+        "label": "gpt-5.2",
+        "description": "Latest frontier model with improvements across knowledge."
       }
     }
   },
@@ -460,6 +700,28 @@
       "description": "Fully automated, bypassing all permission checks [Use with caution]"
     }
   },
+  "codexModes": {
+    "default": {
+      "label": "Suggest (approval)",
+      "tooltip": "Codex approval_policy=untrusted – prompts before editing files or running shell commands.",
+      "description": "Safest option. Every write or command requires your approval."
+    },
+    "plan": {
+      "label": "Plan Mode",
+      "tooltip": "Planning only (not supported yet)",
+      "description": "Outlines steps without executing (coming soon)"
+    },
+    "acceptEdits": {
+      "label": "Auto Edit",
+      "tooltip": "Codex approval_policy=auto-edit – automatically applies file patches, still asks before shell commands.",
+      "description": "Auto-create and edit files via apply_patch while keeping command approvals."
+    },
+    "bypassPermissions": {
+      "label": "Full Auto",
+      "tooltip": "Codex approval_policy=never – runs commands and writes files without prompting (workspace sandbox still enforced).",
+      "description": "Hands-off mode. Codex executes edits and shell commands immediately."
+    }
+  },
   "providers": {
     "claude": {
       "label": "Claude Code"
@@ -470,5 +732,18 @@
     "gemini": {
       "label": "Gemini Cli"
     }
+  },
+  "promptEnhancer": {
+    "title": "Prompt Enhancer",
+    "tooltip": "Rewrite prompt to provide more context and improve agent responses",
+    "shortcut": "⌘/",
+    "enhancing": "Enhancing prompt...",
+    "originalPrompt": "Original Prompt",
+    "enhancedPrompt": "Enhanced Prompt",
+    "useEnhanced": "Use Enhanced",
+    "keepOriginal": "Keep Original",
+    "enhanceFailed": "Failed to enhance prompt",
+    "emptyPrompt": "Please enter a prompt first",
+    "copyEnhanced": "Copy Enhanced"
   }
 }
